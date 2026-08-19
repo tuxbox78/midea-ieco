@@ -6,6 +6,41 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- **`midea_ble_check.py` — a passive BLE exposure check, plus a new
+  `midea-ieco-ble-check` wrapper.** On 18 Aug 2026 heise Security reported that
+  PortaSplit units can be controlled over Bluetooth Low Energy through an OEM
+  interface (`com.midea.oem.iot.sdk.ble`) that has no PIN concept at all —
+  independent of pairing status and app PIN, because the AES key is derived from
+  data the unit itself broadcasts. The one variable an owner can actually
+  influence is **radio range**, and that is what this tool measures: run it where
+  an attacker would stand (neighbouring balcony, stairwell, pavement) and it
+  reports which units are still reachable from there, with signal strength.
+
+  It **only reads freely broadcast advertisements** — the same thing any phone's
+  Bluetooth scanner app shows. It never connects, performs no handshake, touches
+  no GATT characteristic and sends no control command; a unit test pins that
+  promise against the module's syntax tree so it cannot erode. Addresses and
+  advertisement payloads are **masked by default** (they carry the serial number
+  and MAC the BLE key is derived from), so the normal output can be shared
+  safely; `--show-raw` prints them in full and says plainly that this output
+  should not be.
+
+  Deliberate limits, stated in the output itself: a hit means "reachable from
+  here over the air", **not** "vulnerable" — a unit keeps broadcasting after a
+  firmware fix too, and a check that performs no handshake cannot tell a patched
+  unit from an unpatched one. Seeing *no* Bluetooth device at all is reported as
+  a likely adapter problem rather than as "nothing in range".
+- **`requirements-ble.txt`** — `bleak` as an *optional* extra, deliberately kept
+  out of `requirements.txt`: nothing in the normal iECO path touches Bluetooth,
+  and on Linux `bleak` pulls in a D-Bus stack a headless Raspberry Pi otherwise
+  does not need. The wrapper is installed either way and names the exact install
+  command when the library is missing.
+- **A "Bluetooth (BLE) exposure" section in both READMEs** covering what the
+  reported flaw is, why this project's LAN path is unaffected by it, which
+  mitigations work and which only appear to, and the practical tension between
+  going cloud-free and staying reachable for the announced OTA firmware fix.
+
 ## [0.3.1] - 2026-08-05
 
 ### Fixed

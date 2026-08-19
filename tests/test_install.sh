@@ -522,12 +522,13 @@ assert "$rc" "install_bin_wrapper: Refresh-Wrapper reicht alle Argumente weiter 
 rc=0; [ -e "$MARKER" ] && rc=1
 assert "$rc" "install_bin_wrapper: Refresh-Wrapper - kein Command-Substitution-Ausbruch"
 
-# install_all_wrappers muss ALLE drei Wrapper verdrahten (Schutz gegen ein
+# install_all_wrappers muss ALLE vier Wrapper verdrahten (Schutz gegen ein
 # versehentlich entferntes install_bin_wrapper aus der Funktion). Die
 # schliessende Anfuehrung in "$w\"" verhindert, dass 'midea-ieco' faelschlich
 # auch die laengeren Namen mitmatcht.
 AW="$(extract_func install_all_wrappers "$INSTALL")"
-for w in "midea-ieco" "midea-ieco-update" "midea-ieco-refresh-tokens"; do
+for w in "midea-ieco" "midea-ieco-update" "midea-ieco-refresh-tokens" \
+         "midea-ieco-ble-check"; do
     rc=0; printf '%s\n' "$AW" | grep -qF "install_bin_wrapper \"$w\"" || rc=1
     assert "$rc" "install_all_wrappers verdrahtet Wrapper: $w"
 done
@@ -799,8 +800,8 @@ rc=0; grep -q "Update abgeschlossen" "$UPD_OUT" || rc=1
 assert "$rc" "install.sh --update: meldet 'Update abgeschlossen'"
 rc=0; grep -qE "Anzahl der Klimaanlagen|Weiter mit der Einrichtung" "$UPD_OUT" && rc=1
 assert "$rc" "install.sh --update: KEIN Onboarding erreicht (devices.json unangetastet)"
-rc=0; { [ -f "$UPDBIN/midea-ieco" ] && [ -f "$UPDBIN/midea-ieco-update" ] && [ -f "$UPDBIN/midea-ieco-refresh-tokens" ]; } || rc=1
-assert "$rc" "install.sh --update: alle drei Wrapper erzeugt (inkl. midea-ieco-refresh-tokens)"
+rc=0; { [ -f "$UPDBIN/midea-ieco" ] && [ -f "$UPDBIN/midea-ieco-update" ] && [ -f "$UPDBIN/midea-ieco-refresh-tokens" ] && [ -f "$UPDBIN/midea-ieco-ble-check" ]; } || rc=1
+assert "$rc" "install.sh --update: alle vier Wrapper erzeugt (inkl. midea-ieco-ble-check)"
 
 # INHALT der tatsaechlich erzeugten Wrapper. Bis hierher pruefte die Suite nur
 # install_bin_wrapper mit test-eigenen Rumpfzeilen und die Verdrahtung per
@@ -808,7 +809,7 @@ assert "$rc" "install.sh --update: alle drei Wrapper erzeugt (inkl. midea-ieco-r
 # ungeprueft: das '"$@"' liess sich dort entfernen, ohne dass etwas rot wurde.
 # Das ist derselbe Fehler wie im Wrapper-Skript, nur eine Ebene hoeher: der
 # Befehl 'midea-ieco Wohnzimmer --only-if-on' bekaeme dann gar kein Argument.
-for w in midea-ieco midea-ieco-update midea-ieco-refresh-tokens; do
+for w in midea-ieco midea-ieco-update midea-ieco-refresh-tokens midea-ieco-ble-check; do
     rc=0; grep -qF '"$@"' "$UPDBIN/$w" || rc=1
     assert "$rc" "erzeugter Wrapper $w reicht alle Argumente weiter (\$@)"
     rc=0; [ -x "$UPDBIN/$w" ] || rc=1
@@ -823,6 +824,8 @@ rc=0; grep -qF 'midea_ieco_ensure.py' "$UPDBIN/midea-ieco" || rc=1
 assert "$rc" "erzeugter Wrapper midea-ieco ruft midea_ieco_ensure.py"
 rc=0; grep -qF 'midea_refresh_tokens.py' "$UPDBIN/midea-ieco-refresh-tokens" || rc=1
 assert "$rc" "erzeugter Wrapper midea-ieco-refresh-tokens ruft midea_refresh_tokens.py"
+rc=0; grep -qF 'midea_ble_check.py' "$UPDBIN/midea-ieco-ble-check" || rc=1
+assert "$rc" "erzeugter Wrapper midea-ieco-ble-check ruft midea_ble_check.py"
 rc=0; grep -q -- '--update' "$UPDBIN/midea-ieco-update" || rc=1
 assert "$rc" "erzeugter Wrapper midea-ieco-update ruft install.sh --update"
 rc=0; grep -q "9.9.9" "$UPD_OUT" || rc=1
@@ -1967,6 +1970,14 @@ $CL_LOGROT" "ZEILE_IECO" "der Refresh-Wrapper zaehlt NICHT als iECO-Job"
 assert_missing "0 4 * * * /opt/local/bin/midea-ieco-update $CRON_MARKER
 $CL_LOGROT" "ZEILE_IECO
 ZEILE_REFRESH" "'midea-ieco-update' ist keiner der beiden Jobs"
+
+# Dasselbe fuer den vierten Wrapper. Er traegt 'midea-ieco' als echtes Praefix
+# und ist damit derselbe Fallstrick wie der Refresh-Wrapper eine Zeile hoeher -
+# nur dass diese Pruefung eine einmalige Diagnose ist, die in keiner Crontab
+# etwas zu suchen hat. Sie darf den iECO-Job erst recht nicht vortaeuschen.
+assert_missing "0 4 * * * /opt/local/bin/midea-ieco-ble-check $CRON_MARKER
+$CL_LOGROT" "ZEILE_IECO
+ZEILE_REFRESH" "'midea-ieco-ble-check' ist keiner der beiden Jobs"
 
 # Standardpfad: hier enthaelt JEDE verwaltete Zeile die Zeichenfolge
 # 'midea-ieco' im Verzeichnis. Die Logrotate-Zeile ruft trotzdem kein Werkzeug.

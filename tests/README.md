@@ -60,6 +60,21 @@ Contents:
   is worse than no guard. `test_conn.py` also covers the `tools/` probes by
   starting them as a user would, from a foreign working directory — `py_compile`
   checks syntax only and would not notice an import that fails to resolve.
+- `test_ble_check.py` — unit tests for `midea_ble_check.py`, the passive BLE
+  exposure check. Four layers: the pure evaluation (band boundaries, masking,
+  filtering by Midea's company id) against shape-faithful fakes of bleak's scan
+  result; the *statement* the report makes — above all that seeing no Bluetooth
+  device at all is reported as an adapter problem, not as "no unit in range",
+  which would be the most dangerous false statement this tool could make; the
+  **read-only promise**, pinned against the module's syntax tree so that no
+  connecting bleak API (`BleakClient`, `write_gatt_char`, `start_notify`, …) can
+  appear in the code, and the only bleak import stays the scanner. That check
+  walks the AST rather than the text on purpose: its first version searched for
+  strings and tripped over a comment that *ruled out* the forbidden call — a
+  guard that cannot tell prose from code forces the reasoning out of the source.
+  The fourth layer is a contract test against the real `bleak`; it **skips** while
+  the optional extra is not installed (`requirements-ble.txt`), because the rest
+  of the suite must stay green without it.
 - `_stub_msmart.py` — registers a minimal fake `msmart` package so the modules
   import without the real dependency. Deliberately shape-faithful: it mirrors the
   real teardown path (`_lan._disconnect`, synchronous) and offers no
@@ -69,7 +84,7 @@ Contents:
   incl. both logs covered by the logrotate line, device-name validation, the
   triplet device write, the directory-ownership safety of `ensure_install_dir`,
   the pipefail-safe version extraction, the shell-safe wrapper-heredoc quoting
-  for all three generated wrappers, rejection of the reserved device names
+  for all four generated wrappers, rejection of the reserved device names
   `all`/`list`, the obsolete-`credentials.json` hint that never deletes, the
   per-line cron language check, the notice about a managed cron job that is no
   longer active — including the quote-aware tokenizer behind it — and the i18n

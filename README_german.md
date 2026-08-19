@@ -603,6 +603,8 @@ Die App bietet keine bedingte Logik wie „iECO nur aktivieren, wenn die Anlage 
 | `devices.example.json` | Vorlage für `devices.json` — kopieren, dann eigene Geräte eintragen |
 | `devices.json` | Lokale Gerätekonfiguration (Name, IP, Port, ID, Token, Key). Lokal erzeugt, **git-ignoriert** |
 | `refresh_state.json` | Wann ein vollständiger Token-Refresh zuletzt begonnen hat und zuletzt gelungen ist. Von jedem `--all`-Lauf geschrieben, der die Geräteschleife erreicht (ein Lauf, der vorher abbricht — keine Geräte, unlesbare Konfiguration — lässt sie unangetastet), bei jedem `--all`-Lauf gelesen und von `--only-if-due` ausgewertet. Nur Zeitstempel, keine Geheimnisse — trotzdem `chmod 600` wie der Nachbar. Lokal erzeugt, **git-ignoriert** |
+| `midea_ble_check.py` | Passive Prüfung, wie weit die eigenen Anlagen ihre Bluetooth-Kennung funken — siehe [Bluetooth-(BLE-)Exposition](#bluetooth-ble-exposition). Liest nur Werbe-Pakete: keine Verbindung, kein Befehl |
+| `requirements-ble.txt` | Die optionale Abhängigkeit `bleak`, die nur `midea_ble_check.py` braucht — bewusst nicht Teil der normalen Installation |
 
 ## Erkenntnisse aus der Entwicklung
 
@@ -627,6 +629,68 @@ python3 -c "import inspect; from msmart.device.AC.device import AirConditioner a
 | `msmart-ng discover --auto` liefert gelegentlich Schlüssel, die kurz danach nicht mehr funktionieren | Sowohl `msmart-ng` als auch `midea-local` melden sich mit einem eingebauten Hilfskonto an, und Tokens sind gerätegebunden (nicht kontogebunden) — es geht also nicht um *welches* Konto. Die kurzlebigen Ausfälle waren höchstwahrscheinlich das Frisch-Socket-Problem oben, kein echtes Ablaufen | `midea_refresh_tokens.py` (über `midea-local`) nutzen: es **verifiziert jeden Token gegen das Gerät** vor dem Speichern und behält bei Fehlschlag den zuletzt gültigen Wert |
 | `getToken` scheitert / keine `tokenlist`, wenn ein `cloud_name` von MSmartHome oder Meiju genutzt wird | Midea hat die Token-API dieser Clouds abgeschaltet (`errorCode 3004 "value is illegal"`); nur NetHome Plus vergibt noch Tokens (Juli 2026 verifiziert) | `midealocal` sein Default-Hilfskonto (NetHome Plus) nutzen lassen — keinen `cloud_name`/keine Zugangsdaten übergeben. `midea_refresh_tokens.py` tut das und schirmt die CLI zusätzlich gegen jede nutzer-globale Config ab |
 | Verwechslung zwischen „ECO" und „iECO" in Logs/UI | Mideas eigene Doku und App verwenden für zwei unterschiedliche Mechanismen ähnliche Bezeichnungen | Merke: normales ECO = fix 24 °C via Taste/Fernbedienung; iECO = eigener Sollwert via App/Cloud-Algorithmus |
+
+## Bluetooth-(BLE-)Exposition
+
+Am 18. August 2026 hat heise Security [berichtet](https://www.heise.de/hintergrund/Mobile-Klimaanlage-Midea-PortaSplit-laesst-sich-von-jedermann-fernsteuern-11417163.html), dass sich eine PortaSplit per Bluetooth Low Energy von jedem steuern lässt, der nah genug steht. Dieser Abschnitt erklärt, was das für dieses Projekt bedeutet, was tatsächlich hilft und wie du deine eigene Exposition misst.
+
+### Was gefunden wurde
+
+Der Angriff läuft nicht über das offizielle `msmart`-SDK, sondern über eine parallele OEM-Schnittstelle namens `com.midea.oem.iot.sdk.ble`, die **überhaupt kein PIN-Konzept kennt**. Steuerbefehle sind zwar AES-verschlüsselt, doch der Schlüssel wird aus genau den Daten abgeleitet, die das Gerät fortlaufend selbst aussendet: Das Werbe-Paket trägt Seriennummer und MAC, eine feste Ableitung macht daraus den Root-Key. Verschlüsselung ist vorhanden, Authentifizierung nicht. Wer den Funk hört, darf mitreden.
+
+heise hat das an einer echten PortaSplit nachgestellt, die bereits per WLAN gekoppelt **und** mit PIN gesichert war — Ein- und Ausschalten, Wechsel zwischen Kühlen und Heizen, Ändern der Zieltemperatur, während die App des Besitzers parallel weiter funktionierte. Weder Kopplungsstatus noch App-PIN schützen also davor.
+
+Die Grenzen sind so wichtig wie der Befund selbst: Das funktioniert **nur in Bluetooth-Reichweite** — ein Radius von etwa zehn Metern — und es gibt keinen Weg dorthin über das Internet oder Mideas Cloud. Der realistische Angreifer ist der Nachbar auf dem nächsten Balkon, nicht jemand auf einem anderen Kontinent. Midea sah zunächst keine Sicherheitslücke; am Abend der Veröffentlichung kündigte das Unternehmen ein OTA-Firmware-Update an, das sich zu diesem Zeitpunkt noch in der Validierungs- und Testphase befand.
+
+### Betrifft das dieses Projekt?
+
+**Nein — und das gehört präzise gesagt, weil sich die beiden Wege leicht verwechseln lassen.** Dieses Projekt steuert deine Anlagen über das **lokale Netzwerk**: TCP-Port 6444, authentifiziert mit dem gerätegebundenen Token/Key-Paar aus `devices.json`. Das ist ein anderer Kanal mit anderen Zugangsdaten. Nichts in diesem Projekt spricht, scannt oder aktiviert Bluetooth, und die BLE-Lücke schwächt den LAN-Weg weder, noch wird sie von ihm geschwächt.
+
+**Deine Anlagen sind aber sehr wahrscheinlich betroffen.** Die öffentliche Referenzimplementierung des BLE-Protokolls beschreibt sich als für Midea- und Hualing-Klimaanlagen allgemein zuständig, nicht speziell für die PortaSplit — es handelt sich also um den generischen Midea-IoT-BLE-Stack, und es ist derselbe Funk, den die App bei der Einrichtung nutzt. Jede per App eingerichtete Anlage hat das Modul. Für Gewissheit: nachmessen (siehe unten).
+
+### Was hilft — und was nur so aussieht
+
+| Maßnahme | Wirkung |
+|---|---|
+| PIN in der App setzen | **Keine.** Der OEM-Weg kennt das PIN-Konzept nicht — von heise an einer PIN-gesicherten Anlage nachgewiesen |
+| Anlage aus dem WLAN nehmen, App löschen | **Keine.** BLE ist ein eigener Funkkanal und sendet unabhängig davon weiter |
+| Bluetooth am Gerät abschalten | **Nicht möglich.** Es gibt keinen dokumentierten Weg im Handbuch, am Bedienfeld oder in der App; das Funkmodul ist verbaut, kein steckbarer Dongle |
+| Funkmodul physisch entfernen | Grundsätzlich wirksam, kostet aber die Garantie, bedeutet den Eingriff in ein Kältegerät — **und entfernt genau die LAN-Steuerung, auf der dieses Projekt aufsetzt** |
+| Innengerät weg von Außenwand, Fenster oder Balkontür stellen | **Die eine praktikable Maßnahme.** BLE fällt mit Distanz und Wänden steil ab; das verkleinert die Angriffsfläche unmittelbar |
+| Netzstecker ziehen bei Abwesenheit | Vollständig wirksam, selten praktikabel |
+| Auf das angekündigte OTA-Firmware-Update warten | Die eigentliche Lösung — bislang ohne Termin |
+
+**Ein Zielkonflikt gehört eingeplant.** Ein OTA-Update wird aller Wahrscheinlichkeit nach über Mideas Cloud ausgeliefert (Midea hat sich dazu nicht geäußert — das ist also ein Schluss, keine Tatsache). Das heißt: Die Anlagen müssen vermutlich WLAN- und cloud-verbunden bleiben, um den Fix zu bekommen. Wer sie nach der Token-API-Einschränkung von der Cloud abgeschnitten hat, hat sie womöglich auch vom Patch abgeschnitten. Sie online zu lassen kostet dieses Projekt nichts: Nach dem einmaligen Token-Abruf läuft der Alltagsbetrieb ohnehin lokal.
+
+**Wie schlimm ist das, ehrlich betrachtet?** Die Vertraulichkeit ist kaum betroffen — was abfließt, sind Seriennummer und MAC, also eher ein Fingerprinting- und Inventarisierungsthema als personenbezogene Daten. Betroffen sind Integrität und Verfügbarkeit: Wer in Funkreichweite ist, kann die Anlage abschalten, heizen statt kühlen lassen oder die Stromrechnung hochtreiben. Ärgerlich und potenziell teuer, nicht gefährlich — und es setzt jemanden voraus, der physisch in deiner Nähe ist.
+
+### Die eigene Exposition messen
+
+`midea_ble_check.py` beantwortet die einzige Frage, bei der du wirklich handeln kannst: **Von wo aus ist meine Anlage erreichbar?** Es braucht die optionale Bibliothek `bleak`, die der Installer bewusst nicht mitinstalliert — der normale iECO-Weg fasst kein Bluetooth an:
+
+```bash
+midea-ieco-update                    # Bestandsinstallation: holt Werkzeug und Wrapper
+cd /opt/local/midea-ieco && venv/bin/pip install -r requirements-ble.txt
+midea-ieco-ble-check                 # oder: venv/bin/python3 midea_ble_check.py
+midea-ieco-ble-check --timeout 30    # längerer Scan bei schwachem Signal
+```
+
+```text
+2 Midea-Geraet(e) in Reichweite (von 24 gesehenen Bluetooth-Geraeten):
+  AA:**:**:**:**:11   -52 dBm  sehr stark (gleicher Raum / direkte Sicht)  name=(keiner)  Paket=0131[masked:22]4445
+  AA:**:**:**:**:22   -79 dBm  brauchbar (in dieser Reichweite wuerde ein Angreifer arbeiten)  name=net_ac_1234  Paket=0151[masked:22]4445
+```
+
+Entscheidend ist die **Signalstärke**, nicht der Fund an sich. Führe die Prüfung zuerst auf deinem Dauerläufer aus, um zu bestätigen, dass er deine Anlagen überhaupt sieht — und wiederhole sie dann mit Laptop oder Handy **dort, wo ein Angreifer stünde**: Nachbarbalkon, Treppenhaus, Gehweg. Was dort noch ein Signal zeigt, ist von dort aus erreichbar; was nicht, nicht. Genau diese Messung sagt dir, ob sich das Umstellen des Innengeräts lohnt.
+
+Zwei Entwurfsentscheidungen sollte man kennen:
+
+- **Es wird ausschließlich gelauscht.** Das Werkzeug liest frei ausgesendete Werbe-Pakete mit — dasselbe, was jede Bluetooth-Scanner-App eines Smartphones anzeigt. Es baut keine Verbindung auf, führt keinen Handshake, fasst kein GATT-Merkmal an und sendet keinen Steuerbefehl. Diese Grenze ist bewusst gezogen, und `tests/test_ble_check.py` nagelt sie am Syntaxbaum des Moduls fest, damit sie nicht stillschweigend erodiert. Dieses Projekt misst die Aussetzung, es führt sie nicht vor.
+- **Die Ausgabe ist standardmäßig maskiert.** Adressen und Werbe-Pakete tragen Seriennummer und MAC, aus denen der BLE-Schlüssel abgeleitet wird. In Funkreichweite ist das ohnehin für jeden lesbar — aber eine Logdatei, ein Screenshot oder ein Forenbeitrag trägt es genau dorthin, wo es sonst nie hinkäme. Die Standardausgabe kann bedenkenlos geteilt werden; `--show-raw` zeigt alles vollständig und sagt das auch.
+
+**Was ein Fund nicht bedeutet.** Ein Fund heißt „von hier aus per Funk erreichbar". Er heißt **nicht** „angreifbar". Eine Anlage sendet ihr Werbe-Paket auch nach einem Firmware-Fix weiter — das Aussenden *ist* ihre normale Funktion. Da die Prüfung keinen Handshake führt, kann sie eine gepatchte Anlage nicht von einer ungepatchten unterscheiden, und sie tut auch nicht so. Die umgekehrte Aussage ist die belastbarere: Was von einem bestimmten Standort aus kein Signal zeigt, ist von dort aus auch nicht per BLE steuerbar.
+
+Meldet die Prüfung **gar keine** Bluetooth-Geräte, ist das eine Aussage über deinen Adapter, nicht über deine Anlagen — das Werkzeug sagt das ausdrücklich, statt fälschlich Entwarnung zu geben.
 
 ## Sicherheitshinweise
 
