@@ -1,0 +1,19 @@
+# Optional extra for midea_ble_check.py (the passive BLE exposure check).
+#
+# Deliberately NOT in requirements.txt: nothing in the normal iECO path touches
+# Bluetooth, and on Linux bleak pulls in a D-Bus stack that a headless
+# Raspberry Pi otherwise does not need. Everyday users should not pay for a
+# one-off diagnostic. Install it only when you want to run the check:
+#
+#     venv/bin/pip install -r requirements-ble.txt
+#
+# Pinned like the rest of the project (see requirements.txt for the reasoning).
+# 3.0.2 requires Python >= 3.10, so it stays inside this project's 3.11+ floor,
+# and its own "typing-extensions>=4.7.0" is satisfied by the 4.16.0 already
+# pinned in requirements.txt - the two files can be installed side by side
+# without pip resolving anything downwards.
+#
+# To move up: bump the version here, run `bash tests/run_all.sh`, and re-run
+# `midea_ble_check.py` against a real adapter - the unit tests cover the report,
+# not the radio.
+bleak==3.0.2

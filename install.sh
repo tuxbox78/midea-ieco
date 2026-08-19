@@ -337,6 +337,7 @@ Verzeichnisse ueber Umgebungsvariablen ueberschreibbar:
   Overview / devices: midea-ieco list
   Update:             midea-ieco-update
   Refresh tokens:     midea-ieco-refresh-tokens --all
+  BLE exposure check: midea-ieco-ble-check   (optional, see README)
   Direct call:        cd %s && venv/bin/python3 midea_ieco_ensure.py <device-name>
   All devices:        venv/bin/python3 midea_ieco_ensure.py all
 
@@ -346,6 +347,7 @@ Verzeichnisse ueber Umgebungsvariablen ueberschreibbar:
   Uebersicht/Geraete: midea-ieco list
   Aktualisieren:      midea-ieco-update
   Token auffrischen:  midea-ieco-refresh-tokens --all
+  BLE-Reichweite:     midea-ieco-ble-check   (optional, siehe README)
   Direkter Aufruf:    cd %s && venv/bin/python3 midea_ieco_ensure.py <Geraetename>
   Alle Geraete:       venv/bin/python3 midea_ieco_ensure.py all
 
@@ -1402,8 +1404,9 @@ ensure_bin_on_path() {
     fi
 }
 
-# Erzeugt alle drei Wrapper: 'midea-ieco' (Steuerung), 'midea-ieco-update'
-# (Aktualisierung) und 'midea-ieco-refresh-tokens' (Token-Refresh).
+# Erzeugt alle vier Wrapper: 'midea-ieco' (Steuerung), 'midea-ieco-update'
+# (Aktualisierung), 'midea-ieco-refresh-tokens' (Token-Refresh) und
+# 'midea-ieco-ble-check' (passive BLE-Expositionspruefung).
 # $INSTALL_DIR wird EINMAL per printf %q shell-sicher
 # vorgequotet (ein Pfad mit " oder $(...) wuerde sonst die Quotierung der
 # erzeugten Wrapper aufbrechen bzw. beim Ausfuehren erneut als Shell-Syntax
@@ -1428,6 +1431,14 @@ install_all_wrappers() {
     # 'cd ... && venv/bin/python3 ...'-Pfad nutzbar ist.
     install_bin_wrapper "midea-ieco-refresh-tokens" \
         "exec ${q}/venv/bin/python3 ${q}/midea_refresh_tokens.py \"\$@\""
+    # BLE-Pruef-Wrapper: analog den uebrigen. Der Wrapper wird IMMER
+    # gelegt, obwohl seine Bibliothek (bleak) bewusst NICHT mitinstalliert wird -
+    # sie ist ein optionaler Zusatz (requirements-ble.txt) fuer eine einmalige
+    # Diagnose, und der normale iECO-Weg fasst kein Bluetooth an. Ein Wrapper,
+    # der beim Aufruf sagt, was zu installieren ist, ist trotzdem besser als gar
+    # keiner: sonst findet die Pruefung nur, wer die README gelesen hat.
+    install_bin_wrapper "midea-ieco-ble-check" \
+        "exec ${q}/venv/bin/python3 ${q}/midea_ble_check.py \"\$@\""
 
     ensure_bin_on_path
 }

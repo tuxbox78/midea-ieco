@@ -88,3 +88,21 @@ jobs:
         env:
           MIDEA_IECO_REQUIRE_MSMART: "1"
         run: venv/bin/python -m unittest tests.test_conn.MsmartContractTests -v
+
+      # The BLE exposure check rides on bleak's scan interface
+      # (discover(return_adv=True) -> {address: (BLEDevice, AdvertisementData)}).
+      # bleak is an optional extra, so the `test` job skips this contract — which
+      # is exactly why it has to run somewhere. Installed separately from
+      # requirements.txt because that is how a user gets it too: the normal iECO
+      # path never touches Bluetooth.
+      #
+      # MIDEA_IECO_REQUIRE_BLEAK turns the skip into a failure here, for the same
+      # reason as MIDEA_IECO_REQUIRE_MSMART above: an all-skipped unittest run
+      # exits 0, so a guard that quietly disables itself would read as green.
+      - name: Install the optional BLE extra
+        run: venv/bin/pip install -r requirements-ble.txt
+
+      - name: Verify the bleak scan contract still holds
+        env:
+          MIDEA_IECO_REQUIRE_BLEAK: "1"
+        run: venv/bin/python -m unittest tests.test_ble_check.BleakContractTests -v
