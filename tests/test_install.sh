@@ -343,9 +343,9 @@ assert "$rc" "Kontrolle: altes grep|awk-Muster bricht bei fehlendem Version-Feld
 # der ${VAR:-unbekannt}-Fallback ist erreichbar (Wert bleibt leer).
 # shellcheck disable=SC2030,SC2031
 out=$( ( PATH="$PIPBIN:$PATH"; set -o pipefail; eval "$VERSRC"; echo "RC=$?"; echo "V=${MSMART_VER:-LEER}" ) )
-rc=0; echo "$out" | grep -q '^RC=0$' || rc=1
+rc=0; grep -q '^RC=0$' <<< "$out" || rc=1
 assert "$rc" "Fix: kein Abbruch, wenn 'Version:' fehlt"
-rc=0; echo "$out" | grep -q '^V=LEER$' || rc=1
+rc=0; grep -q '^V=LEER$' <<< "$out" || rc=1
 assert "$rc" "Fix: Fallback-Anzeige ('unbekannt') tatsaechlich erreichbar (Wert leer)"
 
 # Positivfall: bei vorhandenem Feld wird die Version weiterhin korrekt extrahiert.
@@ -358,7 +358,7 @@ EOF
 chmod +x "$PIPBIN/pip"
 # shellcheck disable=SC2030,SC2031
 out=$( ( PATH="$PIPBIN:$PATH"; set -o pipefail; eval "$VERSRC"; echo "V=${MSMART_VER:-LEER}" ) )
-rc=0; echo "$out" | grep -q '^V=2\.1\.3$' || rc=1
+rc=0; grep -q '^V=2\.1\.3$' <<< "$out" || rc=1
 assert "$rc" "Positivfall: Version wird weiterhin korrekt extrahiert"
 
 # --- Der eigentliche Installer-Bug (real auf dem Zielsystem beobachtet) -------
@@ -377,9 +377,9 @@ assert "$rc" "Positivfall: Version wird weiterhin korrekt extrahiert"
 
 # (a) Statisch (plattformunabhaengig): Guard '|| true' vorhanden UND kein 'exit'
 # im awk (das 'exit' war die eigentliche SIGPIPE-Ursache).
-rc=0; printf '%s\n' "$VERSRC" | grep -q '|| true' || rc=1
+rc=0; grep -q '|| true' <<< "$VERSRC" || rc=1
 assert "$rc" "install.sh: Versions-Zeilen durch '|| true' gegen Abbruch abgesichert"
-rc=0; printf '%s\n' "$VERSRC" | grep -q "awk[^|]*exit" && rc=1
+rc=0; grep -q "awk[^|]*exit" <<< "$VERSRC" && rc=1
 assert "$rc" "install.sh: awk OHNE 'exit' (kein frueher Pipe-Schluss -> kein SIGPIPE)"
 
 # (b) Funktional: Producer gibt die Version aus und endet dann mit != 0 (wie ein
@@ -396,7 +396,7 @@ fix_rc=0
 # shellcheck disable=SC2030,SC2031
 out=$( ( PATH="$PIPBIN:$PATH"; set -e -o pipefail; eval "$VERSRC"; echo "V=${MSMART_VER:-LEER}" ) ) \
     || fix_rc=$?
-rc=0; { [ "$fix_rc" -eq 0 ] && printf '%s\n' "$out" | grep -q '^V=2\.1\.3$'; } || rc=1
+rc=0; { [ "$fix_rc" -eq 0 ] && grep -q '^V=2\.1\.3$' <<< "$out"; } || rc=1
 assert "$rc" "Fix: Snippet ueberlebt Nicht-Null-pip und behaelt die Version (Exit $fix_rc)"
 
 # ---------------------------------------------------------------------------
@@ -528,7 +528,7 @@ assert "$rc" "install_bin_wrapper: Refresh-Wrapper - kein Command-Substitution-A
 # auch die laengeren Namen mitmatcht.
 AW="$(extract_func install_all_wrappers "$INSTALL")"
 for w in "midea-ieco" "midea-ieco-update" "midea-ieco-refresh-tokens"; do
-    rc=0; printf '%s\n' "$AW" | grep -qF "install_bin_wrapper \"$w\"" || rc=1
+    rc=0; grep -qF "install_bin_wrapper \"$w\"" <<< "$AW" || rc=1
     assert "$rc" "install_all_wrappers verdrahtet Wrapper: $w"
 done
 
@@ -624,7 +624,7 @@ _mk_fake_ml() {  # $1=zielverzeichnis  $2=funktionskoerper (mit Einrueckung)
 FML="$WORK/ml_two"
 _mk_fake_ml "$FML" '    return {1: {"ip_address": "192.168.0.186", "device_id": 153931629346858}, 2: {"ip_address": "192.168.0.185", "device_id": 152832117825892}}'
 out=$(PYTHONPATH="$FML" python3 -c "$DISCSRC"); drc=$?
-rc=0; { [ "$drc" -eq 0 ] && echo "$out" | grep -q '153931629346858' && echo "$out" | grep -q '152832117825892' && echo "$out" | grep -q '192.168.0.186'; } || rc=1
+rc=0; { [ "$drc" -eq 0 ] && grep -q '153931629346858' <<< "$out" && grep -q '152832117825892' <<< "$out" && grep -q '192.168.0.186' <<< "$out"; } || rc=1
 assert "$rc" "Discovery: zwei Geraete -> IP+ID je Geraet, Exit 0"
 
 # (b) kein Geraet -> Exit 1, leere Ausgabe (kein Fehlalarm-Trigger).
@@ -1496,6 +1496,28 @@ assert "$rc" "wackeliges 'crontab -l': es wird NICHTS geschrieben"
 rc=0; grep -qFx "0 5 * * * /usr/local/bin/backup.sh" "$CRON_FILE" || rc=1
 assert "$rc" "wackeliges 'crontab -l': der fremde Job bleibt erhalten"
 
+# GROSSE Crontab, Marker-Zeile VORN: die Marker-Pruefung darf nicht ueber eine
+# Pipe laufen. 'grep -q' beendet sich beim ersten Treffer; der noch schreibende
+# Teil bekommt dann SIGPIPE, unter 'pipefail' gilt die Pipeline als gescheitert -
+# der Installer hielte die Crontab fuer unmarkiert und haengte alle Jobs ein
+# zweites Mal an. Bei kleinen Crontabs ist das ein seltenes Rennen; oberhalb des
+# Pipe-Puffers (hoechstens 64 KiB) tritt es sicher ein, daher der grosse Fuellstand.
+CRON_ALREADY_WARN="$(t cron_already)"
+big_cron="*/20 * * * * cd /opt && MIDEA_IECO_LANG=de venv/bin/python3 midea_ieco_ensure.py all --only-if-on >> /opt/ieco.log 2>&1 $CANONICAL_CRON_MARKER
+$(awk 'BEGIN { for (i = 0; i < 2000; i++) printf "0 5 * * * /usr/local/bin/fremder-job-%04d --mit --ein --paar --optionen >/dev/null 2>&1\n", i }')"
+setup_onboarding_sandbox onbgross "" "$big_cron"
+BIG_SUM_BEFORE="$(cksum < "$CRON_FILE")"
+ONB_INPUT=("" "1" "Wohnzimmer" "192.168.0.5" "12345" "n" "j")
+run_onboarding
+
+rc=0; { [ "$ONB_RC" -eq 0 ] && [ "$(wc -c < "$CRON_FILE" | tr -d ' ')" -gt 131072 ]; } || rc=1
+assert "$rc" "grosse Crontab: Onboarding laeuft durch, Bestand liegt ueber dem Pipe-Puffer (Exit $ONB_RC)"
+rc=0; grep -qF "$CRON_ALREADY_WARN" "$ONB_OUT" || rc=1
+assert "$rc" "grosse Crontab: der vorhandene Marker wird erkannt"
+rc=0; { [ "$(wc -c < "$CRON_WRITES" | tr -d ' ')" -eq 0 ] \
+        && [ "$(cksum < "$CRON_FILE")" = "$BIG_SUM_BEFORE" ]; } || rc=1
+assert "$rc" "grosse Crontab: es wird NICHTS angehaengt (keine doppelten Jobs)"
+
 # ---------------------------------------------------------------------------
 echo "== Onboarding End-to-End: erkannte Geraete werden richtig uebernommen =="
 # ---------------------------------------------------------------------------
@@ -1681,8 +1703,8 @@ assert_hint "0 3 * * 0 cd /opt && PYTHONPATH=/x/--only-if-due venv/bin/python3 m
 # ohne '#'. Bewusst NICHT die genaue Schreibweise '-gt 0' o.ae. gepinnt: eine
 # gueltige Umformulierung des Guards (z.B. '-ne 0') soll keinen Fehlalarm ausloesen;
 # ein ENTFERNTER Guard verschwindet dagegen samt '#parts[@]' und wird rot.
-rc=0; sed -n '/^_cron_line_is_catchup()/,/^}/p' "$INSTALL" \
-        | grep -qF '#parts[@]' || rc=1
+rc=0; grep -qF '#parts[@]' \
+        < <(sed -n '/^_cron_line_is_catchup()/,/^}/p' "$INSTALL") || rc=1
 assert "$rc" "_cron_line_is_catchup schuetzt die parts-Schleife mit dem Leer-Guard"
 # (b) Verhalten - der Aufruf laeuft durch (auf bash 3.2 der eigentliche Absturztest)
 # und die Metazeichen-Zeile gilt nicht als Nachholer. 'set -u' wird hier LOKAL
@@ -2168,10 +2190,11 @@ assert "$rc" "t(): DE- und EN-Ausgabe unterscheiden sich (banner_install)"
 
 # Mehrzeiliger usage-Block traegt in beiden Sprachen die Kernoptionen.
 LANG_CHOICE=en
-rc=0; { t usage | grep -q -- '--update' && t usage | grep -q 'MIDEA_IECO_DIR'; } || rc=1
+rc=0; { usage_txt="$(t usage)" && grep -q -- '--update' <<< "$usage_txt" \
+        && grep -q 'MIDEA_IECO_DIR' <<< "$usage_txt"; } || rc=1
 assert "$rc" "t(): EN-usage enthaelt --update und MIDEA_IECO_DIR"
 LANG_CHOICE=de
-rc=0; t usage | grep -q -- '--reconfigure' || rc=1
+rc=0; { usage_txt="$(t usage)" && grep -q -- '--reconfigure' <<< "$usage_txt"; } || rc=1
 assert "$rc" "t(): DE-usage enthaelt --reconfigure"
 
 # Regressionsschutz (Fremd-Audit Finding 1): die aufgeloeste Sprache muss ueber
@@ -2188,10 +2211,10 @@ assert "$rc" "run_update: MIDEA_IECO_LANG an beide Update-exec-Phasen weitergere
 # (Fremd-Audit-Nit, in beiden Runden gemeldet). '--help' beendet vor jeder
 # Nebenwirkung mit Exit 0, daher als Subprozess sicher pruefbar.
 help_out="$(LANG=C bash "$INSTALL" --lang --help 2>&1)"; hrc=$?
-rc=0; { [ "$hrc" -eq 0 ] && printf '%s' "$help_out" | grep -q -- '--reconfigure'; } || rc=1
+rc=0; { [ "$hrc" -eq 0 ] && grep -q -- '--reconfigure' <<< "$help_out"; } || rc=1
 assert "$rc" "--lang --help zeigt die Hilfe (verschluckt --help nicht)"
 help_out2="$(LANG=C bash "$INSTALL" --lang de --help 2>&1)"; hrc2=$?
-rc=0; { [ "$hrc2" -eq 0 ] && printf '%s' "$help_out2" | grep -q -- '--update'; } || rc=1
+rc=0; { [ "$hrc2" -eq 0 ] && grep -q -- '--update' <<< "$help_out2"; } || rc=1
 assert "$rc" "--lang de --help zeigt die Hilfe (gueltiger Wert konsumiert, Option erkannt)"
 
 # --- Runde 5: quote-bewusste Erkennung -------------------------------------

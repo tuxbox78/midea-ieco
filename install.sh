@@ -1940,7 +1940,10 @@ if command -v crontab &>/dev/null; then
         EXISTING_CRON_CHECK=$(crontab -l 2>/dev/null || true)
         if [[ "$EXISTING_CRON" != "$EXISTING_CRON_CHECK" ]]; then
             warn "$(t cron_read_unstable)"
-        elif echo "$EXISTING_CRON" | grep -qF "$CRON_MARKER"; then
+        # Here-String statt Pipe: 'echo ... | grep -q' meldet unter 'pipefail'
+        # "nicht gefunden", sobald grep nach dem ersten Treffer endet und echo
+        # SIGPIPE bekommt - die Cron-Zeilen wuerden doppelt angehaengt.
+        elif grep -qF "$CRON_MARKER" <<< "$EXISTING_CRON"; then
             warn "$(t cron_already)"
             # Bestehende verwaltete Zeilen werden BEWUSST nicht umgeschrieben -
             # die Crontab gehoert dem Nutzer, und '--update' sagt ausdruecklich

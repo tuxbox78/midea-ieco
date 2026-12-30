@@ -7,6 +7,13 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Fixed
+- **A large crontab no longer gets the cron jobs a second time.** `install.sh`
+  looked for its marker with `echo ... | grep -q` under `pipefail`. `grep` exits
+  at the first match, `echo` then fails on the closed pipe, and the whole check
+  reports "not found", so the jobs were appended again. This is a race for small
+  crontabs and happened on every run at about 80 KB (measured with bash 3.2). The
+  check now reads from a here-string. The same pattern was removed from the
+  tests, where newer shellcheck versions report it as SC2337.
 - **A refused token request is now reported as such.** As of 30 December 2026 the
   NetHome Plus cloud accepts the login but answers `getToken` with
   `errorCode 9999` (reported upstream since August 2026). `midea_refresh_tokens.py`
