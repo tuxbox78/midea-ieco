@@ -27,6 +27,12 @@ Funktionsweise / warum OHNE Cloud-Zugangsdaten:
     (Mechanik quellcode-identisch in midea-local 6.6.1 und 6.10.0; real
     verifiziert gegen die gepinnte 6.6.1 am 2026-07-11.)
 
+    STAND 2026-12-30: Dieser Fall ist eingetreten. Die NetHome-Plus-Cloud nimmt
+    den Login an, beantwortet getToken aber mit errorCode 9999 "system error"
+    (gegen ein Geraet gemessen; upstream seit August 2026 berichtet:
+    https://github.com/mill1000/midea-msmart/issues/290). _parse_discover_output
+    meldet das als err_token_refused.
+
 Nutzung:
     python3 midea_refresh_tokens.py --name Wohnzimmer
     python3 midea_refresh_tokens.py --name Kueche --host 192.168.0.190
@@ -443,6 +449,14 @@ _MESSAGES: dict[str, tuple[str, str]] = {
     "err_no_tokenlist": (
         "No tokenlist entry found in the output. Last output: %s",
         "Kein tokenlist-Eintrag in der Ausgabe gefunden. Letzte Ausgabe: %s"),
+    "err_token_refused": (
+        "The Midea cloud refused to issue a token (errorCode %s). Your network "
+        "and firewall are not the cause, and stored token/key values stay as "
+        "they are. See 'Retrieve token/key pairs' in README.md.",
+        "Die Midea-Cloud hat die Token-Ausgabe verweigert (errorCode %s). "
+        "Netzwerk und Firewall sind nicht die Ursache, gespeicherte Token/Keys "
+        "bleiben unveraendert. Siehe 'Token-/Key-Paare abrufen' in "
+        "README_german.md."),
     "err_no_output": (
         "(no output)",
         "(keine Ausgabe)"),
@@ -487,6 +501,14 @@ _TOKENLIST_ARRAY_RE = re.compile(r'"tokenlist"\s*:\s*\[(.*?)\]', re.DOTALL)
 _ENTRY_RE = re.compile(r"\{(.*?)\}", re.DOTALL)
 _KEY_RE = re.compile(r'"key"\s*:\s*"([0-9a-fA-F]+)"')
 _TOKEN_RE = re.compile(r'"token"\s*:\s*"([0-9a-fA-F]+)"')
+
+# Antwort der Cloud auf die Token-Anfrage. midea-local 6.6.1 loggt Endpunkt und
+# Rohantwort in EINER Zeile ('Midea cloud API url: .../v1/iot/secure/getToken,
+# data: {...}, response: b'{"msg":"system error","errorCode":9999}''). Der Code
+# kommt je nach Cloud als Zahl oder als String. '[^\n]' haelt den Treffer in der
+# Zeile: ein errorCode eines anderen Endpunkts zaehlt nicht.
+_GETTOKEN_CODE_RE = re.compile(
+    r"""/v1/iot/secure/getToken\b[^\n]*?response:[^\n]*?"errorCode"\s*:\s*"?(-?\d+)""")
 
 # Geraete-ID (device_id) aus derselben --debug-Ausgabe. midea-local loggt sie in
 # discover.py als Python-dict-repr:
@@ -859,6 +881,13 @@ def _parse_discover_output(result: subprocess.CompletedProcess) -> tuple[list[tu
         raise RuntimeError(t("err_discover_exit", result.returncode, tail))
     matches = extract_token_key_pairs(combined_output)
     if not matches:
+        # Nur wenn JEDE Token-Anfrage abgelehnt wurde, ist die Ablehnung die
+        # Ursache; eine angenommene ohne tokenlist waere ein anderer Befund.
+        # Ausgegeben wird allein der Zahlencode, nie die Zeile selbst - ihr
+        # data-Teil traegt Sitzungsdaten.
+        codes = _GETTOKEN_CODE_RE.findall(combined_output)
+        if codes and all(int(code) != 0 for code in codes):
+            raise RuntimeError(t("err_token_refused", codes[-1]))
         tail = combined_output[-800:] if combined_output else t("err_no_output")
         raise RuntimeError(t("err_no_tokenlist", tail))
     # Guard A: ERSTER NICHT-NULL-Treffer. midea-locals discover.py liefert im

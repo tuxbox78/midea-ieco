@@ -1980,6 +1980,100 @@ class VerifyCredentialsBodyTests(_LangMixin):
         self.assertIsNotNone(_RecordingAC.instances[0].auth_args)
 
 
+class RefusedTokenTests(_LangMixin):
+    """Die Cloud verweigert die Token-Ausgabe (gemessen 2026-12-30 an
+    midea-local 6.6.1: Login errorCode 0, getToken errorCode 9999). Ohne eigene
+    Meldung sieht der Nutzer nur den gescheiterten Versuch mit den
+    Default-Keys und sucht den Fehler im Netzwerk."""
+
+    BASE = "https://mapp.appsmb.com"
+    SECRET = "c3d4e5f6" * 8
+
+    def _line(self, endpoint, body):
+        # Zeilenform wie gemessen, inklusive ANSI-Farbcode am Ende.
+        return (f"2026-12-30 10:00:00 DEBUG (MainThread) [midealocal.cloud] "
+                f"Midea cloud API url: {self.BASE}{endpoint}, data: "
+                f"{{'udpid': '{self.SECRET}', 'sessionId': '{self.SECRET}'}}, "
+                f"response: b'{body}'\x1b[0m\n")
+
+    def _token(self, code):
+        return self._line("/v1/iot/secure/getToken",
+                          f'{{"msg":"system error","errorCode":{code}}}')
+
+    def _message(self, output):
+        result = SimpleNamespace(returncode=0, stdout="", stderr=output)
+        with self.assertRaises(RuntimeError) as cm:
+            mrt._parse_discover_output(result)
+        return str(cm.exception)
+
+    def _assert_generic(self, output):
+        self.assertEqual(self._message(output),
+                         mrt.t("err_no_tokenlist", output[-800:]))
+
+    def test_a_refusal_is_named_with_its_code(self):
+        self.assertEqual(self._message(self._token(9999) * 2),
+                         mrt.t("err_token_refused", "9999"))
+
+    def test_a_code_sent_as_string_counts_too(self):
+        self.assertEqual(self._message(self._token('"3004"')),
+                         mrt.t("err_token_refused", "3004"))
+
+    def test_the_refusal_message_carries_nothing_from_the_output(self):
+        self.assertNotIn(self.SECRET[:8], self._message(self._token(9999)))
+
+    def test_code_zero_without_tokenlist_stays_generic(self):
+        self._assert_generic(self._line("/v1/iot/secure/getToken",
+                                        '{"errorCode":"0","result":{}}'))
+
+    def test_one_accepted_answer_prevents_the_refusal_verdict(self):
+        self._assert_generic(
+            self._token(9999)
+            + self._line("/v1/iot/secure/getToken",
+                         '{"errorCode":"0","result":{}}'))
+
+    def test_an_error_on_another_endpoint_is_not_a_token_refusal(self):
+        self._assert_generic(self._line("/v1/user/login",
+                                        '{"errorCode":"3101"}'))
+
+    def test_a_code_on_a_later_line_does_not_count(self):
+        # Die Token-Antwort traegt keinen errorCode, die naechste Zeile eines
+        # anderen Endpunkts schon: ohne Zeilenbindung der Regex gaelte er.
+        self._assert_generic(
+            self._line("/v1/iot/secure/getToken", '{"msg":"ok"}')
+            + self._line("/v1/user/login", '{"errorCode":"3101"}'))
+
+    def test_a_code_outside_the_response_does_not_count(self):
+        self._assert_generic(
+            f"url: {self.BASE}/v1/iot/secure/getToken, "
+            'data: {"errorCode":"9999"}, error: TimeoutError()\n')
+
+    def test_no_answer_line_stays_generic(self):
+        self._assert_generic(
+            "WARNING Midea cloud API error, url: "
+            f"{self.BASE}/v1/iot/secure/getToken, error: TimeoutError()\n")
+
+    def test_a_token_from_the_second_method_still_wins(self):
+        ok = self._line("/v1/iot/secure/getToken",
+                        '{"errorCode":"0","result":{"tokenlist": '
+                        '[{"key": "aa", "token": "bb"}]}}')
+        result = SimpleNamespace(returncode=0, stdout="",
+                                 stderr=self._token(9999) + ok)
+        pairs, _ = mrt._parse_discover_output(result)
+        self.assertEqual(pairs, [("aa", "bb")])
+
+    def test_a_refusal_leaves_the_device_entry_untouched(self):
+        device = {"name": "Wohnzimmer", "ip": "10.0.0.1", "port": 6444,
+                  "id": 1, "token": "alt-token", "key": "alt-key"}
+        before = dict(device)
+        result = SimpleNamespace(returncode=0, stdout="",
+                                 stderr=self._token(9999))
+        with mock.patch("midea_refresh_tokens.subprocess.run",
+                        return_value=result), \
+                redirect_stdout(io.StringIO()):
+            self.assertFalse(mrt.update_device(device))
+        self.assertEqual(device, before)
+
+
 class DiscoverRobustnessTests(_LangMixin):
     """Details, die darueber entscheiden, ob ein echter Fehlschlag lesbar ist -
     und ob ein haengender discover-Aufruf den Wochen-Cron blockiert."""

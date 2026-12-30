@@ -2395,6 +2395,32 @@ SCEOF
 rc=0; { [ "$sc_bad" -eq 0 ] && [ "$sc_n" -eq 15 ]; } || rc=1
 assert "$rc" "Selbstkonsistenz: $sc_n von 15 Installationspfaden geprueft, Fehler=$sc_bad"
 
+# Die von Hand einzutragenden Cron-Zeilen der READMEs muessen fuer den Installer
+# wie verwaltete Zeilen aussehen: ohne Marker haengt er beim --reconfigure
+# dieselben Jobs ein zweites Mal an (zwei Verbindungen je Takt an Anlagen, die
+# nur eine vertragen), mit Marker aber ohne Sprachvariable meldet er sie als
+# nachzubessern.
+for readme_case in "README.md en" "README_german.md de"; do
+    readme="${readme_case% *}"; readme_lang="${readme_case#* }"
+    readme_cron="$(awk '/^```cron$/ {f=1; next} /^```$/ {f=0} f && !/^#/ && NF' "$REPO/$readme")"
+    # Zeilen ZAEHLEN: eine leergelaufene Extraktion saehe fuer beide
+    # Pruefungen unten unauffaellig aus (ohne Marker schweigen sie).
+    n_all="$(printf '%s\n' "$readme_cron" | grep -c .)"
+    n_marked="$(printf '%s\n' "$readme_cron" | grep -c -- "$CRON_MARKER\$")"
+    rc=0; { [ "$n_all" -eq 4 ] && [ "$n_marked" -eq 4 ]; } || rc=1
+    assert "$rc" "$readme: 4 Cron-Zeilen, alle mit Marker (gefunden: $n_all/$n_marked)"
+    n_lang="$(printf '%s\n' "$readme_cron" | grep -c "MIDEA_IECO_LANG=$readme_lang venv/bin/python3")"
+    rc=0; [ "$n_lang" -eq 3 ] || rc=1
+    assert "$rc" "$readme: alle 3 Werkzeug-Zeilen setzen MIDEA_IECO_LANG=$readme_lang ($n_lang)"
+    cron_missing_managed_lines "$readme_cron"
+    rc=0; { [ "$CRON_MISSING_IECO" -eq 0 ] && [ "$CRON_MISSING_REFRESH" -eq 0 ]; } || rc=1
+    assert "$rc" "$readme: kein Job gilt als fehlend"
+    cron_lines_needing_lang "$readme_cron"
+    rc=0; { [ "$CRON_NEEDS_IECO" -eq 0 ] && [ "$CRON_NEEDS_REFRESH" -eq 0 ] \
+        && [ "$CRON_NEEDS_REBOOT" -eq 0 ]; } || rc=1
+    assert "$rc" "$readme: kein Sprachhinweis"
+done
+
 echo ""
 echo "RESULT(test_install.sh): $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

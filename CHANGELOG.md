@@ -6,6 +6,19 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+- **A refused token request is now reported as such.** As of 30 December 2026 the
+  NetHome Plus cloud accepts the login but answers `getToken` with
+  `errorCode 9999` (reported upstream since August 2026). `midea_refresh_tokens.py`
+  only showed the last 800 characters of the debug output, which is the failed
+  attempt with the built-in default keys and looks like a device or network
+  problem. It now names the refusal and its code. Stored values stay untouched.
+  Both READMEs no longer claim that new tokens can currently be fetched.
+- **The cron lines in both READMEs are now recognised by the installer.** They
+  lacked the `# midea-ieco-managed` marker, so a later `--reconfigure` added the
+  same jobs a second time. They now carry the marker and `MIDEA_IECO_LANG`.
+  `midea_apply.py` and `midea_devices.py` were added to the file tables.
+
 ## [0.3.1] - 2026-08-05
 
 ### Fixed

@@ -44,6 +44,11 @@ Contents:
 - `test_ensure.py` — unit tests for `midea_ieco_ensure.py` (config loading, the
   apply-retry hardening, and the offline `list`/no-argument overview — exit 0,
   no network contact, and never prints token/key).
+- `test_apply.py` — unit tests for `midea_apply.py` (the iECO-only property
+  write and its fallbacks) plus a contract test against the real `msmart-ng`,
+  which is skipped when the library is not installed.
+- `test_devices.py` — unit tests for `midea_devices.py` (the non-losing merge of
+  `devices.json` with its backup, and the atomic 0600 write).
 - `test_conn.py` — unit tests for `midea_conn.py`, the one place that reaches
   into `msmart-ng`'s internals to release a connection. Three layers, because no
   single one of them would have caught the defect it replaced: a loopback server

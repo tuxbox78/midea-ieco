@@ -10,6 +10,8 @@ Small, reliable command-line tools for local control of the **iECO mode** (and g
 
 `msmart-ng` controls iECO directly over the local network. The per-device token and key it needs are fetched locally with `midea-local` and stored in `devices.json` — **no Midea Cloud password is ever required**, because those tokens are bound to the device, not to your account (see *[Retrieve token/key pairs](#3-retrieve-tokenkey-pairs)* below).
 
+> ⚠️ **Fetching new tokens currently fails (checked 30 December 2026).** The Midea cloud this project relies on refuses to issue tokens. Installations that already hold a token and key keep working; a **new** setup cannot obtain them this way. Details under *[Retrieve token/key pairs](#3-retrieve-tokenkey-pairs)*.
+
 **What it does**
 
 - Re-enables **iECO** automatically whenever a unit has dropped out of it — typically after a manual power cycle
@@ -63,7 +65,7 @@ A downloaded script also accepts a `--lang en|de` flag (e.g. `install.sh --lang 
 
 If the install directory doesn't exist yet, the installer creates it and hands ownership to you (using `sudo` only if its parent isn't writable). It never takes over a directory that already exists: if the install directory is present but not writable, it stops and shows your options (choose another path via `MIDEA_IECO_DIR`, fix the permissions yourself, or remove it). The small `midea-ieco` wrapper is placed into the bin directory with a single `sudo install` step when that directory is root-owned (e.g. MacPorts' `/opt/local/bin`), without changing the directory's ownership.
 
-> **Before you begin:** Make sure each unit is already added to the **MSmartHome / Midea Smarthome** app and connected to Wi-Fi. The installer needs **no Midea account or password** — it discovers your devices on the local network and fetches their tokens directly.
+> **Before you begin:** Make sure each unit is already added to the **MSmartHome / Midea Smarthome** app and connected to Wi-Fi. The installer needs **no Midea account or password** — it discovers your devices on the local network and fetches their tokens directly. **That token fetch currently fails** (see [Retrieve token/key pairs](#3-retrieve-tokenkey-pairs)), so a new installation will not work at the moment.
 
 The installer will:
 
@@ -158,7 +160,9 @@ python3 midea_refresh_tokens.py --all
 
 The script runs `python3 -m midealocal.cli discover --debug`, extracts the token and key from its output, **verifies each candidate against the actual device**, and writes the working one back to `devices.json` (atomically, at `chmod 600`). **No Midea account or password is involved.**
 
-> **Where do the token and key come from — and why no Midea password?** They are bound to the **device** (its UDP id), not to a cloud account, and any authenticated cloud session may request them for any device. Today only the **NetHome Plus** cloud API still issues them: Midea has server-side-disabled the `getToken` endpoint on the MSmartHome and Meiju clouds (they answer `errorCode 3004 "value is illegal"` — verified against a real unit in July 2026), and your MSmartHome account does not even exist on the NetHome Plus cloud. So `midea-local` — exactly like `msmart-ng` — signs in with its **built-in** helper account, and this project passes **no credentials at all**. The real safeguard is elsewhere: every candidate is verified against the device before it is stored, and an existing value is overwritten only on success — so if Midea ever disables this last API too, your last known-good tokens stay in place and local control keeps working. (The mechanism is identical in `midea-local` 6.6.1 and 6.10.0; verified against the pinned 6.6.1.)
+> ⚠️ **Status 30 December 2026: this currently fails.** The NetHome Plus cloud still accepts the login but answers the token request with `errorCode 9999 "system error"` (measured against a real unit; [reported upstream](https://github.com/mill1000/midea-msmart/issues/290) since August 2026). The script then says the cloud refused to issue a token. This is not a network or firewall problem. Stored values are never overwritten by a failed refresh, so **keep your `devices.json` and `devices.json.bak`**: they may be your only way to get these values back. The explanation below describes how the retrieval worked up to then; upstream reports suggest the picture for MSmartHome has changed since July, which this project has not verified.
+
+> **Where do the token and key come from — and why no Midea password?** They are bound to the **device** (its UDP id), not to a cloud account, and any authenticated cloud session may request them for any device. In July 2026 only the **NetHome Plus** cloud API still issued them: Midea had server-side-disabled the `getToken` endpoint on the MSmartHome and Meiju clouds (they answer `errorCode 3004 "value is illegal"` — verified against a real unit in July 2026), and your MSmartHome account does not even exist on the NetHome Plus cloud. So `midea-local` — exactly like `msmart-ng` — signs in with its **built-in** helper account, and this project passes **no credentials at all**. The real safeguard is elsewhere: every candidate is verified against the device before it is stored, and an existing value is overwritten only on success — so if Midea ever disables this last API too, your last known-good tokens stay in place and local control keeps working. (The mechanism is identical in `midea-local` 6.6.1 and 6.10.0; verified against the pinned 6.6.1.)
 
 You can also add a new device directly by name and IP address:
 
@@ -166,7 +170,7 @@ You can also add a new device directly by name and IP address:
 python3 midea_refresh_tokens.py --name Kitchen --host 192.168.0.190
 ```
 
-The same command also **updates the stored IP** of a device that already exists under that name: the new address is used for this refresh and kept only if it succeeds, so a mistyped, unreachable IP never replaces a working one. (With `--all`, or when two devices share a name, `--host` cannot be assigned unambiguously and is not applied.)
+The same command also **updates the stored IP** of a device that already exists under that name: the new address is used for this refresh and kept only if it succeeds, so a mistyped, unreachable IP never replaces a working one. While token retrieval fails, no refresh succeeds, so neither adding a device nor changing an IP this way works; change the `ip` in `devices.json` by hand. (With `--all`, or when two devices share a name, `--host` cannot be assigned unambiguously and is not applied.)
 
 ## Updating
 
@@ -237,7 +241,7 @@ midea-ieco-refresh-tokens --name LivingRoom
 midea-ieco-refresh-tokens --all
 ```
 
-This wrapper command is installed next to `midea-ieco`; without the bin directory on your `PATH`, the equivalent is `venv/bin/python3 midea_refresh_tokens.py --all`. It needs **no Midea account or password**.
+This wrapper command is installed next to `midea-ieco`; without the bin directory on your `PATH`, the equivalent is `venv/bin/python3 midea_refresh_tokens.py --all`. It needs **no Midea account or password**. At the moment the cloud refuses the request (see [Retrieve token/key pairs](#3-retrieve-tokenkey-pairs)); your stored values stay as they are.
 
 In practice, device tokens often remain valid for a long time. Refresh them when a unit is re-paired or reconnected to the network, or whenever local authentication starts failing. Your Midea account password is irrelevant here — it is never used.
 
@@ -247,16 +251,18 @@ If you didn't use `install.sh`'s automatic cron setup, edit your crontab with `c
 
 ```cron
 # Every 20 minutes: re-enable iECO without turning units on
-*/20 * * * * cd /opt/local/midea-ieco && venv/bin/python3 midea_ieco_ensure.py all --only-if-on >> ieco.log 2>&1
+*/20 * * * * cd /opt/local/midea-ieco && MIDEA_IECO_LANG=en venv/bin/python3 midea_ieco_ensure.py all --only-if-on >> ieco.log 2>&1 # midea-ieco-managed
 
 # Every Sunday at 03:00: refresh device tokens as a precaution
-0 3 * * 0 cd /opt/local/midea-ieco && venv/bin/python3 midea_refresh_tokens.py --all >> refresh.log 2>&1
+0 3 * * 0 cd /opt/local/midea-ieco && MIDEA_IECO_LANG=en venv/bin/python3 midea_refresh_tokens.py --all >> refresh.log 2>&1 # midea-ieco-managed
 ```
+
+Keep the `# midea-ieco-managed` comment at the end of each line. It tells `install.sh` that these jobs exist, so a later run does not add them a second time (two jobs would mean two connections to a unit that tolerates one). If you copy only these two lines, the installer will not add the catch-up line or the log rotation below for you. If your crontab still holds these jobs without the comment, replace those lines rather than adding to them; mixing old and new lines makes the installer report running jobs as missing.
 
 Remember log rotation, for example with `logrotate` or simply:
 
 ```cron
-0 0 1 * * truncate -s 0 /opt/local/midea-ieco/ieco.log /opt/local/midea-ieco/refresh.log
+0 0 1 * * truncate -s 0 /opt/local/midea-ieco/ieco.log /opt/local/midea-ieco/refresh.log # midea-ieco-managed
 ```
 
 ### Catching up a missed token refresh
@@ -265,7 +271,7 @@ The weekly line above only helps if the machine is running at that moment. A hos
 
 ```cron
 # At every start: refresh tokens, but only if the weekly run was actually missed
-@reboot sleep 120 && cd /opt/local/midea-ieco && venv/bin/python3 midea_refresh_tokens.py --all --only-if-due >> refresh.log 2>&1
+@reboot sleep 120 && cd /opt/local/midea-ieco && MIDEA_IECO_LANG=en venv/bin/python3 midea_refresh_tokens.py --all --only-if-due >> refresh.log 2>&1 # midea-ieco-managed
 ```
 
 `--only-if-due` is what makes this safe to run at every start. The tool keeps a small file `refresh_state.json` next to `devices.json` and refreshes only when the last **complete** refresh is at least 6 days old *and* the last attempt at least 24 hours old. Otherwise it prints one line and exits 0 without contacting a single device:
@@ -492,7 +498,7 @@ If you see `No response from host` for every request, the most likely causes are
 
 - **Client isolation / AP isolation** active in your router for the WLAN the air conditioner is connected to — disable this for the relevant network segment
 - **VLAN separation** between IoT devices and computers — ensure your server and both air conditioners are on the same VLAN, or create a firewall rule permitting TCP port 6444
-- **IP address changed** — always assign fixed IP addresses (DHCP reservation by MAC address) in your router; if it did change, point the tool at the new address with `midea_refresh_tokens.py --name <device> --host <newIP>` (the stored IP is updated on a successful refresh), or edit `devices.json` manually
+- **IP address changed** — always assign fixed IP addresses (DHCP reservation by MAC address) in your router; if it did change, point the tool at the new address with `midea_refresh_tokens.py --name <device> --host <newIP>` (the stored IP is updated on a successful refresh; while token retrieval fails, this does not work), or edit `devices.json` manually
 - **Device is in WLAN power-saving mode / sleep** — verify the device is reachable with `ping 192.168.x.x` and `nc -zv 192.168.x.x 6444`
 - **Firewall on the server** blocking outgoing connections to port 6444 — check with `iptables -L` or `ufw status`
 
@@ -544,7 +550,7 @@ Yes. Normal operation is entirely local over your LAN. The cloud is only contact
 
 **Do I need my Midea account or password?**
 
-No. Device tokens are fetched over the local network using `midea-local`'s built-in helper account — Midea only issues those tokens through one cloud API now, and it is not the MSmartHome one, so your MSmartHome login could not fetch them anyway. Tokens are bound to the device, not your account, so the installer never asks for a password and none is stored. You only need the MSmartHome app once, to get the unit onto Wi-Fi.
+No. The tool never asks for one and stores none: it requests tokens through `midea-local`'s built-in helper account. You only need the MSmartHome app once, to get the unit onto Wi-Fi. **Since at least 30 December 2026 that request is refused** (see [Retrieve token/key pairs](#3-retrieve-tokenkey-pairs)), so this project currently cannot fetch new tokens at all; existing ones keep working.
 
 **Do I need Home Assistant?**
 
@@ -601,6 +607,8 @@ The app does not provide conditional logic such as "enable iECO only if the unit
 | `midea_ieco_ensure.sh` | Wrapper for SSH/Shortcuts: runs `midea_ieco_ensure.py` with the venv Python and forwards all arguments |
 | `midea_i18n.py` | Shared English/German language resolution used by both Python tools |
 | `midea_conn.py` | Releases a device's LAN connection. `msmart-ng` offers no public way to do this, so the one place that reaches into its internals is isolated here |
+| `midea_apply.py` | Sends only the iECO property to a unit that is already running, so power, mode and temperature cannot be overwritten |
+| `midea_devices.py` | Stdlib-only helper for `install.sh`: merges `devices.json` with its backup without losing token/key values, and writes it atomically |
 | `devices.example.json` | Template for `devices.json` — copy it, then fill in your devices |
 | `devices.json` | Your local device config (name, IP, port, ID, token, key). Generated locally, **git-ignored** |
 | `refresh_state.json` | When a full token refresh was last started and last succeeded. Written by every `--all` run that reaches the device loop (a run that aborts first — no devices, unreadable config — leaves it untouched), read on every `--all` run and acted on by `--only-if-due`. Timestamps only, no secrets — but `chmod 600` like its neighbour. Generated locally, **git-ignored** |
@@ -626,7 +634,8 @@ python3 -c "import inspect; from msmart.device.AC.device import AirConditioner a
 | Later token candidates report "device does not answer", or the verification after `apply()` times out — while the unit itself is fine | Connections were never released. `msmart-ng`'s `AirConditioner` has no `close`, `disconnect` or `stop`, so a helper probing for those three names did nothing at all. The socket stayed open and the next step opened a **second** concurrent connection to a unit that tolerates exactly one — the tool produced the very silence it then reported | Close through the private, **synchronous** `device._lan._disconnect()`. Isolated in `midea_conn.py`; `tests/test_conn.py` proves against a loopback server that the socket really closes, and the `install-smoke` CI job pins that private path so a future `msmart-ng` release cannot quietly turn the teardown back into a no-op |
 | Token/key suddenly stop working | Usually the preceding socket issue, less often a real token invalidation | Run `midea_refresh_tokens.py --name <device>` |
 | `msmart-ng discover --auto` sometimes returns keys that stop working soon after | Both `msmart-ng` and `midea-local` sign in with a built-in helper account, and tokens are device-bound (not account-bound) — so this is not about *which* account. Those transient failures were most likely the fresh-socket issue above, not real key expiry | Use `midea_refresh_tokens.py` (via `midea-local`): it **verifies each token against the device** before saving and keeps the last good value on failure |
-| `getToken` fails / no `tokenlist` when a `cloud_name` of MSmartHome or Meiju is used | Midea disabled the token API on those clouds (`errorCode 3004 "value is illegal"`); only NetHome Plus still issues tokens (verified July 2026) | Let `midealocal` use its default (NetHome Plus) helper account — pass no `cloud_name`/credentials. `midea_refresh_tokens.py` does this and additionally pins the CLI away from any user-global config |
+| Token refresh reports that the cloud refused to issue a token (`errorCode 9999`) | Seen on 30 December 2026 with the default NetHome Plus account: login succeeds, `getToken` fails. Reported upstream since August 2026 | Nothing to fix on your side. Keep the existing `devices.json`; a failed refresh leaves it unchanged |
+| `getToken` fails / no `tokenlist` when a `cloud_name` of MSmartHome or Meiju is used | Midea disabled the token API on those clouds (`errorCode 3004 "value is illegal"`); at that time only NetHome Plus still issued tokens (verified July 2026; see the row above for the current state) | Let `midealocal` use its default (NetHome Plus) helper account — pass no `cloud_name`/credentials. `midea_refresh_tokens.py` does this and additionally pins the CLI away from any user-global config |
 | Confusion between "ECO" and "iECO" in logs/UI | Midea's own documentation and app use similar naming for two different mechanisms | Remember: normal ECO = fixed 24 °C via button/remote; iECO = user's own setpoint via app/cloud algorithm |
 
 ## Security notes

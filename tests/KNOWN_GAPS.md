@@ -428,6 +428,11 @@ whose tool is already scheduled. Not done here because it moves a decision from
 "did we write this?" to "does something like this exist?", which needs its own
 round of fixtures; written down rather than left to be rediscovered.
 
+Narrower since December 2026: the cron examples in both READMEs now carry the
+marker and `MIDEA_IECO_LANG`, pinned by `test_install.sh`, so a newly copied
+line is recognised. Lines copied earlier, or written by hand without the marker,
+are still duplicated.
+
 Two things that were easy to assume otherwise, both checked in the code:
 
 - **Nothing else catches it either.** Both notices are gated on the marker
