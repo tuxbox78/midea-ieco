@@ -1030,11 +1030,30 @@ cron_line_has() {   # $1 = grep-Muster fuer die Zeilenauswahl, $2.. = geforderte
     return 0
 }
 
+# Suchanker fuer den Katalogschluessel cron_kept_unmarked (Negativpruefung K6
+# weiter unten): aus dem Katalog selbst abgeleitet, nicht als Text neu getippt.
+# Der Sentinel steht fuer das %s; der Anker ist der Teil davor und kommt damit in
+# JEDER gefuellten Warnung vor, unabhaengig von der Sprache. Leer waere er
+# wertlos, weil 'grep -F ""' auf jede Zeile passt - deshalb die Gegenpruefung
+# gleich mit.
+KEPT_PROBE_SENTINEL="__KEPT_PROBE__"
+KEPT_MSG_TEMPLATE="$(t cron_kept_unmarked "$KEPT_PROBE_SENTINEL")"
+KEPT_ANCHOR="${KEPT_MSG_TEMPLATE%%"$KEPT_PROBE_SENTINEL"*}"
+rc=0; case "$KEPT_MSG_TEMPLATE" in *"$KEPT_PROBE_SENTINEL"*) : ;; *) rc=1 ;; esac
+assert "$rc" "Katalogtext 'cron_kept_unmarked' enthaelt den %s-Platzhalter"
+rc=0; [ -n "$KEPT_ANCHOR" ] || rc=1
+assert "$rc" "abgeleiteter 'cron_kept_unmarked'-Anker ist nicht leer"
+
 setup_onboarding_sandbox onb ""
 run_onboarding
 
 rc=0; [ "$ONB_RC" -eq 0 ] || rc=1
 assert "$rc" "Onboarding laeuft vollstaendig durch (Exit $ONB_RC)"
+# K6: leere Crontab, kein uebersprungener Job -> keine 'cron_kept_unmarked'-
+# Meldung. Ohne die Bedingung 'if [ -n "$_kept" ]' im Schreibzweig erschiene
+# hier die Warnung mit leerem Werkzeugnamen und dieser Lauf wuerde rot.
+rc=0; grep -qF -- "$KEPT_ANCHOR" "$ONB_OUT" && rc=1
+assert "$rc" "K6: 'onb' (leere Crontab) ohne 'cron_kept_unmarked'-Meldung"
 
 rc=0; [ -s "$CRON_FILE" ] || rc=1
 assert "$rc" "es wurde ueberhaupt eine Crontab geschrieben"
@@ -1358,6 +1377,11 @@ run_onboarding
 
 rc=0; [ "$ONB_RC" -eq 0 ] || rc=1
 assert "$rc" "Onboarding mit vorhandener Crontab laeuft durch (Exit $ONB_RC)"
+# K6: nur fremde Zeilen, kein uebersprungener Werkzeug-Job -> keine
+# 'cron_kept_unmarked'-Meldung (geprueft auf dem Ausgabestand DIESES Laufs,
+# bevor der folgende --reconfigure-Lauf dieselbe Datei ueberschreibt).
+rc=0; grep -qF -- "$KEPT_ANCHOR" "$ONB_OUT" && rc=1
+assert "$rc" "K6: 'onbkeep' (nur fremde Zeilen) ohne 'cron_kept_unmarked'-Meldung"
 
 # Byte-genau: 'grep -Fx' vergleicht die GANZE Zeile. Ein Teilstring-Vergleich
 # faende auch eine verstuemmelte Zeile wieder.
@@ -1517,6 +1541,225 @@ assert "$rc" "grosse Crontab: der vorhandene Marker wird erkannt"
 rc=0; { [ "$(wc -c < "$CRON_WRITES" | tr -d ' ')" -eq 0 ] \
         && [ "$(cksum < "$CRON_FILE")" = "$BIG_SUM_BEFORE" ]; } || rc=1
 assert "$rc" "grosse Crontab: es wird NICHTS angehaengt (keine doppelten Jobs)"
+
+# ---------------------------------------------------------------------------
+echo "== Onboarding End-to-End: unmarkierte Bestandszeilen (Skip, Warnung, Hinweis) =="
+# ---------------------------------------------------------------------------
+# Die Unit-Fixtures weiter oben decken Erkennung und Planer isoliert ab; hier
+# laeuft derselbe Weg am ECHTEN Installer in der Sandbox. Der Schreibzweig darf
+# fuer ein Werkzeug, das eine unmarkierte Bestandszeile schon startet, keine
+# zweite Zeile anhaengen (zwei Jobs bedeuten zwei Verbindungen alle 20 Minuten),
+# die Altzeile bleibt byte-identisch, und die Warnung benennt genau die
+# uebersprungenen Jobs. Der anschliessende --reconfigure-Lauf darf die
+# unmarkierte iECO-Zeile nicht als fehlend melden; der Re-Run-Zweig ohne
+# --reconfigure erbt dieselbe Erkennung.
+LANG_CHOICE=de
+# Alter README-Stil: noch ohne MIDEA_IECO_LANG und ohne Marker. Genau so stehen
+# diese Zeilen bei Bestandsinstallationen in der Crontab.
+E2E_OLD_IECO="*/20 * * * * cd /opt/local/midea-ieco && venv/bin/python3 midea_ieco_ensure.py all --only-if-on >> ieco.log 2>&1"
+E2E_OLD_REFRESH="0 3 * * 0 cd /opt/local/midea-ieco && venv/bin/python3 midea_refresh_tokens.py --all >> refresh.log 2>&1"
+E2E_OLD_REBOOT="@reboot sleep 120 && cd /opt/local/midea-ieco && venv/bin/python3 midea_refresh_tokens.py --all --only-if-due >> refresh.log 2>&1"
+E2E_FOREIGN="0 5 * * * /usr/local/bin/backup.sh --full >> /var/log/backup.log 2>&1"
+
+# Erwartete Warnungstexte aus dem Katalog, samt zusammengesetzter Form fuer den
+# Mehrfachfall. Der Anker KEPT_ANCHOR (oben aus dem Katalog abgeleitet) zaehlt
+# jede cron_kept_unmarked-Zeile; der exakte Text daneben stellt sicher, dass es
+# genau die erwartete Warnung ist und nicht eine mit ueberzaehligen Werkzeugen.
+KEPT_WARN_IECO="$(t cron_kept_unmarked "$(t cron_tool_ieco)")"
+KEPT_WARN_REFRESH="$(t cron_kept_unmarked "$(t cron_tool_refresh)")"
+KEPT_WARN_REBOOT="$(t cron_kept_unmarked "$(t cron_tool_reboot)")"
+KEPT_WARN_IECO_REFRESH="$(t cron_kept_unmarked "$(t cron_tool_ieco), $(t cron_tool_refresh)")"
+
+assert_kept_warn() {   # $1 = Ausgabedatei, $2 = exakter erwarteter Warnungstext, $3 = Label
+    local got exp ok_rc=0 label="$3"
+    got="$(grep -cF -- "$KEPT_ANCHOR" "$1" || true)"
+    exp="$(grep -cF -- "$2" "$1" || true)"
+    if [ "$got" -ne 1 ] || [ "$exp" -ne 1 ]; then
+        ok_rc=1
+        label="$label -- cron_kept_unmarked-Zeilen: $got, erwartete Zeile: $exp"
+    fi
+    assert "$ok_rc" "$label"
+}
+
+# --- K1: alte README-iECO-Zeile ohne Marker + fremde Zeile ------------------
+setup_onboarding_sandbox onbkept1 "" "$E2E_OLD_IECO
+$E2E_FOREIGN"
+ONB_INPUT=("" "1" "Wohnzimmer" "192.168.0.5" "12345" "n" "j")
+run_onboarding
+rc=0; [ "$ONB_RC" -eq 0 ] || rc=1
+assert "$rc" "K1: Onboarding mit unmarkierter iECO-Zeile laeuft durch (Exit $ONB_RC)"
+rc=0; [ "$(grep -cxF -- "$E2E_OLD_IECO" "$CRON_FILE" || true)" -eq 1 ] || rc=1
+assert "$rc" "K1: alte iECO-Zeile bleibt byte-identisch erhalten (genau einmal)"
+rc=0; [ "$(grep -cxF -- "$E2E_FOREIGN" "$CRON_FILE" || true)" -eq 1 ] || rc=1
+assert "$rc" "K1: fremde Zeile bleibt byte-identisch erhalten (genau einmal)"
+rc=0; [ "$(grep -cF -- 'midea_ieco_ensure' "$CRON_FILE" || true)" -eq 1 ] || rc=1
+assert "$rc" "K1: midea_ieco_ensure kommt in der Crontab genau einmal vor"
+rc=0; cron_line_has '0 3 * * 0' 'midea_refresh_tokens.py --all' \
+        'MIDEA_IECO_LANG=' '/refresh.log 2>&1' "$CANONICAL_CRON_MARKER" || rc=1
+assert "$rc" "K1: Refresh-Zeile mit Marker neu angehaengt"
+rc=0; cron_line_has '@reboot' 'sleep 120' \
+        'midea_refresh_tokens.py --all --only-if-due' \
+        'MIDEA_IECO_LANG=' '/refresh.log 2>&1' "$CANONICAL_CRON_MARKER" || rc=1
+assert "$rc" "K1: Nachholer-Zeile mit Marker neu angehaengt"
+rc=0; cron_line_has 'truncate' '0 0 1 * *' 'truncate -s 0' \
+        '/ieco.log' '/refresh.log' "$CANONICAL_CRON_MARKER" || rc=1
+assert "$rc" "K1: Logrotate-Zeile mit Marker neu angehaengt"
+rc=0; [ "$(grep -cF -- "$CANONICAL_CRON_MARKER" "$CRON_FILE" || true)" -eq 3 ] || rc=1
+assert "$rc" "K1: genau drei verwaltete Marker-Zeilen (Refresh, Nachholer, Logrotate)"
+assert_kept_warn "$ONB_OUT" "$KEPT_WARN_IECO" \
+    "K1: genau eine Warnung, sie nennt exakt den iECO-Job"
+rc=0; [ "$(wc -c < "$CRON_WRITES" | tr -d ' ')" -eq 1 ] || rc=1
+assert "$rc" "K1: genau EIN Schreibvorgang"
+
+# --reconfigure auf demselben Stand: der Marker im Bestand fuehrt in den
+# "bereits eingetragen"-Zweig. Die unmarkierte iECO-Zeile laeuft weiter, also
+# darf der Inaktiv-Hinweis NICHT erscheinen und nichts geschrieben werden.
+CRON_SUM_K1="$(cksum < "$CRON_FILE")"
+ONB_INPUT=("" "1" "Wohnzimmer" "192.168.0.5" "12345" "n" "j")
+run_onboarding --reconfigure
+rc=0; [ "$ONB_RC" -eq 0 ] || rc=1
+assert "$rc" "K1 --reconfigure: laeuft durch (Exit $ONB_RC)"
+rc=0; [ "$(cksum < "$CRON_FILE")" = "$CRON_SUM_K1" ] || rc=1
+assert "$rc" "K1 --reconfigure: Crontab byte-identisch"
+rc=0; grep -qF -- "$(t cron_already)" "$ONB_OUT" || rc=1
+assert "$rc" "K1 --reconfigure: 'bereits eingetragen' erscheint"
+rc=0; grep -qF -- "$(t cron_job_inactive)" "$ONB_OUT" && rc=1
+assert "$rc" "K1 --reconfigure: Inaktiv-Hinweis erscheint NICHT (unmarkierte iECO-Zeile laeuft)"
+rc=0; [ "$(wc -c < "$CRON_WRITES" | tr -d ' ')" -eq 1 ] || rc=1
+assert "$rc" "K1 --reconfigure: weiterhin genau EIN Schreibvorgang"
+
+# --- K2: unmarkierte Wochenzeile allein --------------------------------------
+setup_onboarding_sandbox onbkept2 "" "$E2E_OLD_REFRESH"
+ONB_INPUT=("" "1" "Wohnzimmer" "192.168.0.5" "12345" "n" "j")
+run_onboarding
+rc=0; [ "$ONB_RC" -eq 0 ] || rc=1
+assert "$rc" "K2: Onboarding mit unmarkierter Wochenzeile laeuft durch (Exit $ONB_RC)"
+rc=0; [ "$(grep -cxF -- "$E2E_OLD_REFRESH" "$CRON_FILE" || true)" -eq 1 ] || rc=1
+assert "$rc" "K2: alte Wochenzeile bleibt byte-identisch erhalten (genau einmal)"
+rc=0; [ "$(grep -cF -- '0 3 * * 0' "$CRON_FILE" || true)" -eq 1 ] || rc=1
+assert "$rc" "K2: die alte Wochenzeile ist die einzige Wochenlauf-Zeile"
+rc=0; [ "$(grep -cF -- '--only-if-due' "$CRON_FILE" || true)" -eq 1 ] || rc=1
+assert "$rc" "K2: Nachholer-Zeile neu, --only-if-due genau einmal"
+rc=0; cron_line_has '@reboot' 'sleep 120' \
+        'midea_refresh_tokens.py --all --only-if-due' \
+        'MIDEA_IECO_LANG=' '/refresh.log 2>&1' "$CANONICAL_CRON_MARKER" || rc=1
+assert "$rc" "K2: Nachholer-Zeile traegt den Marker"
+rc=0; cron_line_has 'midea_ieco_ensure.py' '*/20 * * * *' \
+        'midea_ieco_ensure.py all --only-if-on' 'MIDEA_IECO_LANG=' \
+        '/ieco.log 2>&1' "$CANONICAL_CRON_MARKER" || rc=1
+assert "$rc" "K2: iECO-Zeile mit Marker neu angehaengt"
+rc=0; [ "$(grep -cF -- "$CANONICAL_CRON_MARKER" "$CRON_FILE" || true)" -eq 3 ] || rc=1
+assert "$rc" "K2: genau drei verwaltete Marker-Zeilen (iECO, Nachholer, Logrotate)"
+assert_kept_warn "$ONB_OUT" "$KEPT_WARN_REFRESH" \
+    "K2: genau eine Warnung, sie nennt exakt den Token-Refresh"
+rc=0; [ "$(wc -c < "$CRON_WRITES" | tr -d ' ')" -eq 1 ] || rc=1
+assert "$rc" "K2: genau EIN Schreibvorgang"
+
+# --- K3: unmarkierter Nachholer allein ---------------------------------------
+setup_onboarding_sandbox onbkept3 "" "$E2E_OLD_REBOOT"
+ONB_INPUT=("" "1" "Wohnzimmer" "192.168.0.5" "12345" "n" "j")
+run_onboarding
+rc=0; [ "$ONB_RC" -eq 0 ] || rc=1
+assert "$rc" "K3: Onboarding mit unmarkiertem Nachholer laeuft durch (Exit $ONB_RC)"
+rc=0; [ "$(grep -cxF -- "$E2E_OLD_REBOOT" "$CRON_FILE" || true)" -eq 1 ] || rc=1
+assert "$rc" "K3: alte Nachholer-Zeile bleibt byte-identisch erhalten (genau einmal)"
+rc=0; [ "$(grep -cF -- '--only-if-due' "$CRON_FILE" || true)" -eq 1 ] || rc=1
+assert "$rc" "K3: --only-if-due kommt in der Crontab genau einmal vor"
+rc=0; cron_line_has '0 3 * * 0' 'midea_refresh_tokens.py --all' \
+        'MIDEA_IECO_LANG=' '/refresh.log 2>&1' "$CANONICAL_CRON_MARKER" || rc=1
+assert "$rc" "K3: Wochenlauf-Zeile mit Marker neu angehaengt"
+rc=0; cron_line_has 'midea_ieco_ensure.py' '*/20 * * * *' \
+        'midea_ieco_ensure.py all --only-if-on' 'MIDEA_IECO_LANG=' \
+        '/ieco.log 2>&1' "$CANONICAL_CRON_MARKER" || rc=1
+assert "$rc" "K3: iECO-Zeile mit Marker neu angehaengt"
+rc=0; [ "$(grep -cF -- "$CANONICAL_CRON_MARKER" "$CRON_FILE" || true)" -eq 3 ] || rc=1
+assert "$rc" "K3: genau drei verwaltete Marker-Zeilen (iECO, Wochenlauf, Logrotate)"
+assert_kept_warn "$ONB_OUT" "$KEPT_WARN_REBOOT" \
+    "K3: genau eine Warnung, sie nennt exakt den Nachholer"
+rc=0; [ "$(wc -c < "$CRON_WRITES" | tr -d ' ')" -eq 1 ] || rc=1
+assert "$rc" "K3: genau EIN Schreibvorgang"
+
+# --- K4: Mehrfachfall - unmarkierte iECO-Zeile + unmarkierte Wochenzeile -----
+setup_onboarding_sandbox onbkept4 "" "$E2E_OLD_IECO
+$E2E_OLD_REFRESH"
+ONB_INPUT=("" "1" "Wohnzimmer" "192.168.0.5" "12345" "n" "j")
+run_onboarding
+rc=0; [ "$ONB_RC" -eq 0 ] || rc=1
+assert "$rc" "K4: Onboarding mit zwei unmarkierten Werkzeugzeilen laeuft durch (Exit $ONB_RC)"
+rc=0; [ "$(grep -cxF -- "$E2E_OLD_IECO" "$CRON_FILE" || true)" -eq 1 ] || rc=1
+assert "$rc" "K4: alte iECO-Zeile bleibt byte-identisch erhalten (genau einmal)"
+rc=0; [ "$(grep -cxF -- "$E2E_OLD_REFRESH" "$CRON_FILE" || true)" -eq 1 ] || rc=1
+assert "$rc" "K4: alte Wochenzeile bleibt byte-identisch erhalten (genau einmal)"
+rc=0; [ "$(grep -c -v -e '^[[:space:]]*$' "$CRON_FILE" || true)" -eq 4 ] || rc=1
+assert "$rc" "K4: genau vier nichtleere Zeilen (2 alt + 2 neu)"
+rc=0; [ "$(grep -cF -- "$CANONICAL_CRON_MARKER" "$CRON_FILE" || true)" -eq 2 ] || rc=1
+assert "$rc" "K4: genau zwei verwaltete Marker-Zeilen"
+rc=0; cron_line_has '@reboot' 'sleep 120' \
+        'midea_refresh_tokens.py --all --only-if-due' \
+        'MIDEA_IECO_LANG=' '/refresh.log 2>&1' "$CANONICAL_CRON_MARKER" || rc=1
+assert "$rc" "K4: Nachholer-Zeile mit Marker neu angehaengt"
+rc=0; cron_line_has 'truncate' '0 0 1 * *' 'truncate -s 0' \
+        '/ieco.log' '/refresh.log' "$CANONICAL_CRON_MARKER" || rc=1
+assert "$rc" "K4: Logrotate-Zeile mit Marker neu angehaengt"
+rc=0; { [ "$(grep -cF -- 'midea_ieco_ensure' "$CRON_FILE" || true)" -eq 1 ] \
+        && [ "$(grep -cF -- '0 3 * * 0' "$CRON_FILE" || true)" -eq 1 ]; } || rc=1
+assert "$rc" "K4: weder iECO noch Wochenlauf ein zweites Mal angehaengt"
+assert_kept_warn "$ONB_OUT" "$KEPT_WARN_IECO_REFRESH" \
+    "K4: genau eine Warnung, sie nennt beide Werkzeuge zusammen"
+rc=0; { [ "$(grep -cF -- "$KEPT_WARN_IECO" "$ONB_OUT" || true)" -eq 0 ] \
+        && [ "$(grep -cF -- "$KEPT_WARN_REFRESH" "$ONB_OUT" || true)" -eq 0 ]; } || rc=1
+assert "$rc" "K4: keine Einzelwarnung statt der zusammengesetzten"
+rc=0; [ "$(wc -c < "$CRON_WRITES" | tr -d ' ')" -eq 1 ] || rc=1
+assert "$rc" "K4: genau EIN Schreibvorgang"
+
+# --- K5: Re-Run-Zweig ohne --reconfigure (zweite Aufrufstelle des Hinweises) -
+# Analog onbmiss2: eine vorhandene devices.json fuehrt in den Re-Run-Zweig, der
+# die Hinweise aus der bestehenden Crontab druckt und NICHTS schreibt. Eine
+# unmarkierte aktive iECO-Zeile laeuft - der Marker im Bestand oeffnet das Gate
+# der Hinweispruefung, und der Scanner zaehlt seit der Erkennung unmarkierter
+# Zeilen auch sie.
+RE_RUN_LOGROT="0 0 1 * * truncate -s 0 /opt/ieco.log /opt/refresh.log $CANONICAL_CRON_MARKER"
+RE_RUN_WEEKLY="0 3 * * 0 cd /opt && MIDEA_IECO_LANG=de venv/bin/python3 midea_refresh_tokens.py --all >> /opt/refresh.log 2>&1 $CANONICAL_CRON_MARKER"
+
+# (a) markierte Wochenlauf-Zeile + unmarkierte aktive iECO-Zeile: kein Hinweis.
+setup_onboarding_sandbox onbrerun1 "" "$RE_RUN_LOGROT
+$RE_RUN_WEEKLY
+$E2E_OLD_IECO"
+printf '{"devices":[{"name":"W","ip":"1.2.3.4","port":6444,"id":1,"token":"","key":""}]}\n' \
+    > "$ONB/devices.json"
+ONB_INPUT=("")
+run_onboarding
+rc=0; [ "$ONB_RC" -eq 0 ] || rc=1
+assert "$rc" "K5a: Re-Run-Zweig laeuft durch (Exit $ONB_RC)"
+rc=0; grep -qE "Bereits eingerichtet|Already set up" "$ONB_OUT" || rc=1
+assert "$rc" "K5a: Re-Run-Zweig wurde wirklich genommen (kein Onboarding)"
+rc=0; grep -qF -- "$(t cron_job_inactive)" "$ONB_OUT" && rc=1
+assert "$rc" "K5a: Inaktiv-Hinweis erscheint NICHT (unmarkierte iECO-Zeile stillt den Job)"
+rc=0; grep -qF -- "$KEPT_ANCHOR" "$ONB_OUT" && rc=1
+assert "$rc" "K5a: keine 'cron_kept_unmarked'-Meldung im Re-Run-Zweig"
+rc=0; [ "$(wc -c < "$CRON_WRITES" | tr -d ' ')" -eq 0 ] || rc=1
+assert "$rc" "K5a: es wird NICHTS in die Crontab geschrieben"
+
+# (b) Gegenprobe ohne Wochenlauf-Zeile: der Hinweis nennt die Wochenlauf-Zeile,
+# nicht die laufende (unmarkierte) iECO-Zeile.
+setup_onboarding_sandbox onbrerun2 "" "$RE_RUN_LOGROT
+$E2E_OLD_IECO"
+printf '{"devices":[{"name":"W","ip":"1.2.3.4","port":6444,"id":1,"token":"","key":""}]}\n' \
+    > "$ONB/devices.json"
+ONB_INPUT=("")
+run_onboarding
+rc=0; [ "$ONB_RC" -eq 0 ] || rc=1
+assert "$rc" "K5b: Re-Run-Zweig laeuft durch (Exit $ONB_RC)"
+rc=0; grep -qE "Bereits eingerichtet|Already set up" "$ONB_OUT" || rc=1
+assert "$rc" "K5b: Re-Run-Zweig wurde wirklich genommen (kein Onboarding)"
+rc=0; grep -qF -- "$(t cron_job_inactive)" "$ONB_OUT" || rc=1
+assert "$rc" "K5b: Inaktiv-Hinweis erscheint"
+rc=0; grep -qE -- '0 3 \* \* 0.*midea_refresh_tokens\.py --all' "$ONB_OUT" || rc=1
+assert "$rc" "K5b: der Hinweis nennt die Wochenlauf-Zeile (Zeit und Werkzeug in einer Zeile)"
+rc=0; grep -qF -- 'midea_ieco_ensure.py' "$ONB_OUT" && rc=1
+assert "$rc" "K5b: der Hinweis nennt NICHT die iECO-Zeile"
+rc=0; [ "$(wc -c < "$CRON_WRITES" | tr -d ' ')" -eq 0 ] || rc=1
+assert "$rc" "K5b: es wird NICHTS in die Crontab geschrieben"
 
 # ---------------------------------------------------------------------------
 echo "== Onboarding End-to-End: erkannte Geraete werden richtig uebernommen =="
