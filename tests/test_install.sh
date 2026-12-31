@@ -1579,6 +1579,7 @@ eval "$(extract_func cron_tokenize_line "$INSTALL")"
 eval "$(extract_func _cron_line_is_catchup "$INSTALL")"
 eval "$(extract_func cron_scan_tools "$INSTALL")"
 eval "$(extract_func cron_missing_managed_lines "$INSTALL")"
+eval "$(extract_func cron_plan_appends "$INSTALL")"
 eval "$(extract_func print_cron_missing_hint "$INSTALL")"
 eval "$(grep '^CRON_MARKER=' "$INSTALL")"
 # Die Laengenschranke, auf die cron_scan_tools und _cron_line_is_catchup nun als
@@ -1592,6 +1593,7 @@ eval "$(grep '^CRON_TOKENIZE_MAX_LEN=' "$INSTALL")"
 CRON_LINE_IECO="ZEILE_IECO"
 CRON_LINE_REFRESH="ZEILE_REFRESH"
 CRON_LINE_REBOOT="ZEILE_REBOOT"
+CRON_LINE_LOGROTATE="ZEILE_LOGROTATE"
 LANG_CHOICE=de
 
 CL_OLD_IECO="*/20 * * * * cd /opt && venv/bin/python3 midea_ieco_ensure.py all --only-if-on >> /opt/ieco.log 2>&1 $CRON_MARKER"
@@ -2013,6 +2015,147 @@ assert_missing "0 0 1 * * truncate -s 0 /opt/ieco.log /opt/refresh.log $CRON_MAR
     "ZEILE_IECO
 ZEILE_REFRESH" "Text hinter dem Marker taeuscht keinen Job vor"
 
+# --- Spiegelbild: unmarkierte aktive Zeile stillt ein Werkzeug ---------------
+# Sobald irgendeine Zeile den Marker traegt, ist das Gate offen und der Scanner
+# sieht ALLE aktiven Zeilen - auch unmarkierte. Sonst meldete der Hinweis einen
+# Job als fehlend, der ueber eine handgeschriebene Altzeile laeuft, und riete zu
+# einer zweiten Zeile (zwei Verbindungen alle 20 Minuten). Ohne Marker im
+# gesamten Bestand bleibt das Gate zu und der Hinweis stumm.
+UNM_IECO="*/20 * * * * cd /opt && venv/bin/python3 midea_ieco_ensure.py all --only-if-on >> /opt/ieco.log 2>&1"
+UNM_REFRESH="0 3 * * 0 cd /opt && venv/bin/python3 midea_refresh_tokens.py --all >> /opt/refresh.log 2>&1"
+UNM_REBOOT="@reboot sleep 120 && cd /opt && venv/bin/python3 midea_refresh_tokens.py --all --only-if-due >> /opt/refresh.log 2>&1"
+
+assert_missing "$CL_LOGROT
+$UNM_IECO" "ZEILE_REFRESH" \
+    "markierte Logrotate-Zeile + unmarkierte iECO-Zeile: nur der Refresh fehlt"
+assert_missing "$CL_LOGROT
+$UNM_REFRESH" "ZEILE_IECO" \
+    "markierte Logrotate-Zeile + unmarkierte Wochenzeile: nur iECO fehlt"
+assert_missing "$CL_LOGROT
+$UNM_REBOOT" "ZEILE_IECO
+ZEILE_REFRESH" \
+    "markierte Logrotate-Zeile + unmarkierter Nachholer: beide fehlen (Nachholer kein Wochenlauf)"
+assert_missing "$CL_NEW_IECO
+$UNM_REFRESH" "" \
+    "markierte iECO-Zeile + unmarkierte Wochenzeile: kein Hinweis"
+assert_missing "$UNM_IECO" "" \
+    "unmarkierte Werkzeugzeile ohne jeden Marker: kein Hinweis (Gate bleibt)"
+
+# ---------------------------------------------------------------------------
+echo "== cron_plan_appends: KEEP/ADD-Matrix fuer unmarkierte Bestandszeilen =="
+# ---------------------------------------------------------------------------
+# Der Schreibzweig plant mit derselben Erkennung wie der Inaktiv-Hinweis, ob
+# eine verwaltete Zeile noch angehaengt werden muss. Erwartet wird die Liste der
+# Zeilen, die der else-Zweig anhaengen wuerde: CRON_ADD_* = 1 plus immer die
+# Logrotate-Zeile. Zusaetzlich prueft plan_appended die Invariante ADD = !KEEP,
+# damit ein Planer-Fehler in der Erwartungsliste nicht still durchrutscht.
+plan_appended() {   # $1 = Crontab
+    cron_plan_appends "$1" || return 1
+    local p k a
+    for p in IECO REFRESH REBOOT; do
+        case "$p" in
+            IECO)    k="$CRON_KEEP_IECO";    a="$CRON_ADD_IECO" ;;
+            REFRESH) k="$CRON_KEEP_REFRESH"; a="$CRON_ADD_REFRESH" ;;
+            REBOOT)  k="$CRON_KEEP_REBOOT";  a="$CRON_ADD_REBOOT" ;;
+        esac
+        if { [ "$k" -ne 0 ] && [ "$k" -ne 1 ]; } \
+           || { [ "$a" -ne 0 ] && [ "$a" -ne 1 ]; } \
+           || [ $((k + a)) -ne 1 ]; then
+            echo "INVARIANTE($p: KEEP=$k ADD=$a)"
+        fi
+    done
+    if [ "$CRON_ADD_IECO" -eq 1 ]; then echo "$CRON_LINE_IECO"; fi
+    if [ "$CRON_ADD_REFRESH" -eq 1 ]; then echo "$CRON_LINE_REFRESH"; fi
+    if [ "$CRON_ADD_REBOOT" -eq 1 ]; then echo "$CRON_LINE_REBOOT"; fi
+    echo "$CRON_LINE_LOGROTATE"
+}
+
+assert_plan() {   # $1 = Crontab, $2 = erwartete Ausgabe, $3 = Beschriftung
+    local got prc=0 label="$3"
+    got="$(plan_appended "$1")" || prc=1
+    if [ "$prc" -ne 0 ] || [ "$got" != "$2" ]; then
+        prc=1
+        label="$label -- erhalten: $(printf '%s' "$got" | tr '\n' '|')"
+    fi
+    assert "$prc" "$label"
+}
+
+PL_ALL="ZEILE_IECO
+ZEILE_REFRESH
+ZEILE_REBOOT
+ZEILE_LOGROTATE"
+PL_NO_IECO="ZEILE_REFRESH
+ZEILE_REBOOT
+ZEILE_LOGROTATE"
+PL_NO_REFRESH="ZEILE_IECO
+ZEILE_REBOOT
+ZEILE_LOGROTATE"
+PL_NO_REBOOT="ZEILE_IECO
+ZEILE_REFRESH
+ZEILE_LOGROTATE"
+PL_IECO_ONLY="ZEILE_IECO
+ZEILE_LOGROTATE"
+
+# (a) leere Crontab und (b) fremde Zeile ohne midea: alle vier anhaengen.
+assert_plan "" "$PL_ALL" "leere Crontab: iECO, Refresh, Nachholer, Logrotate angehaengt"
+assert_plan "0 5 * * * /usr/bin/backup.sh" "$PL_ALL" \
+    "fremde Zeile ohne midea: alle vier angehaengt"
+
+# (c) unmarkierte iECO-Zeile in allen drei dokumentierten Aufrufformen.
+assert_plan "$UNM_IECO" "$PL_NO_IECO" \
+    "unmarkierte iECO-Zeile (Skriptname): nur iECO uebersprungen"
+assert_plan "*/20 * * * * cd /opt && /opt/midea_ieco_ensure.sh all --only-if-on" "$PL_NO_IECO" \
+    "unmarkierte iECO-Zeile (.sh-Wrapper): nur iECO uebersprungen"
+assert_plan "*/20 * * * * /opt/local/bin/midea-ieco all --only-if-on" "$PL_NO_IECO" \
+    "unmarkierte iECO-Zeile (bin-Wrapper): nur iECO uebersprungen"
+
+# (d) unmarkierte Wochenzeile per Skriptname und bin-Wrapper.
+assert_plan "$UNM_REFRESH" "$PL_NO_REFRESH" \
+    "unmarkierte Wochenzeile (Skriptname): nur Refresh uebersprungen"
+assert_plan "0 3 * * 0 /opt/local/bin/midea-ieco-refresh-tokens --all" "$PL_NO_REFRESH" \
+    "unmarkierte Wochenzeile (bin-Wrapper): nur Refresh uebersprungen"
+
+# (e) unmarkierter Nachholer allein: iECO und Wochenlauf bleiben angehaengt.
+assert_plan "$UNM_REBOOT" "$PL_NO_REBOOT" \
+    "unmarkierter Nachholer allein: iECO und Wochenlauf bleiben angehaengt"
+
+# (f) Wochenlauf + Nachholer: beide uebersprungen, iECO bleibt.
+assert_plan "$UNM_REFRESH
+$UNM_REBOOT" "$PL_IECO_ONLY" \
+    "Wochenlauf + Nachholer: beide uebersprungen, nur iECO und Logrotate neu"
+
+# (g) auskommentierte unmarkierte Werkzeugzeilen zaehlen nicht.
+assert_plan "# $UNM_IECO
+# $UNM_REFRESH
+# $UNM_REBOOT" "$PL_ALL" \
+    "auskommentierte unmarkierte Werkzeugzeilen zaehlen nicht"
+
+# (h) 'midea-ieco-update' ist keiner der Jobs.
+assert_plan "0 4 * * * /opt/local/bin/midea-ieco-update" "$PL_ALL" \
+    "'midea-ieco-update' zaehlt nicht als Job"
+
+# (i) eigenstaendige Zuweisungen sind keine Jobs - auch wenn ihr Wert ueber den
+# Basisnamen sonst 'midea-ieco' waere, markiert oder nicht.
+assert_plan "PATH=/opt/midea-ieco" "$PL_ALL" \
+    "Zuweisungszeile mit midea-ieco-Basename zaehlt nicht"
+assert_plan "FOO=/opt/midea-ieco $CRON_MARKER" "$PL_ALL" \
+    "markierte Zuweisungszeile mit midea-ieco-Basename zaehlt nicht"
+
+# (j) keine Namensverwechslung iECO <-> Refresh.
+assert_plan "0 3 * * 0 /opt/local/bin/midea-ieco-refresh-tokens --all" \
+    "ZEILE_IECO
+ZEILE_REBOOT
+ZEILE_LOGROTATE" "Refresh-Wrapper-Zeile haelt iECO nicht fuer vorhanden"
+assert_plan "*/20 * * * * /opt/local/bin/midea-ieco all --only-if-on" "$PL_NO_IECO" \
+    "iECO-Wrapper-Zeile haelt den Wochenlauf nicht fuer vorhanden"
+
+# (k) durch Quotes/Backslash geteilte Namen werden trotz Vorfilter erkannt -
+# der Tokenizer entfernt genau diese Zeichen und bildet danach den Basisnamen.
+assert_plan "*/20 * * * * cd /opt && venv/bin/python3 mid''ea_ieco_ensure.py all --only-if-on" \
+    "$PL_NO_IECO" "Quote-geteilter Name mid''ea_ieco_ensure.py: trotz Vorfilter erkannt"
+assert_plan '*/20 * * * * cd /opt && venv/bin/python3 mi\dea_ieco_ensure.py all --only-if-on' \
+    "$PL_NO_IECO" "Backslash-geteilter Name mi\\dea_ieco_ensure.py: trotz Vorfilter erkannt"
+
 # ---------------------------------------------------------------------------
 echo "== PATH-Aufnahme: _path_rc_file / _write_path_block / ensure_bin_on_path =="
 # ---------------------------------------------------------------------------
@@ -2173,6 +2316,24 @@ while IFS= read -r key; do
     grep -qE '\$\(t '"${key}"'[ )]' "$INSTALL" || { echo "    verwaist: '$key'"; rc=1; }
 done <<< "$defined_keys"
 assert "$rc" "t(): kein verwaister Katalog-Schluessel (jeder wird verwendet)"
+
+# Die neuen Cron-Schluessel muessen in EN und DE dieselbe Zahl von %s tragen -
+# sonst fehlt ein Argument oder printf schiebt es an die falsche Stelle. Die
+# drei Werkzeugnamen sind reine Textbausteine ohne Platzhalter. Geprueft ueber
+# die gerenderte Ausgabe, in der ein Sentinel wieder zu %s wird.
+rc=0
+for key in cron_kept_unmarked cron_tool_ieco cron_tool_refresh cron_tool_reboot; do
+    LANG_CHOICE=en; en_out="$(t "$key" __ARG__)"
+    LANG_CHOICE=de; de_out="$(t "$key" __ARG__)"
+    en_tpl="${en_out//__ARG__/%s}"; de_tpl="${de_out//__ARG__/%s}"
+    en_n="$(printf '%s' "$en_tpl" | grep -o '%s' | wc -l | tr -d ' ')"
+    de_n="$(printf '%s' "$de_tpl" | grep -o '%s' | wc -l | tr -d ' ')"
+    want=0
+    if [ "$key" = "cron_kept_unmarked" ]; then want=1; fi
+    { [ -n "$en_out" ] && [ -n "$de_out" ] && \
+      [ "$en_n" -eq "$want" ] && [ "$de_n" -eq "$want" ]; } || rc=1
+done
+assert "$rc" "t(): neue Cron-Schluessel EN/DE platzhaltergleich (cron_kept_unmarked 1x %s, Werkzeugnamen 0)"
 
 # printf-Interpolation + korrekte Sprache (dynamischer Wert nur als Argument).
 LANG_CHOICE=de

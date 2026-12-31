@@ -323,6 +323,14 @@ Verzeichnisse ueber Umgebungsvariablen ueberschreibbar:
                            de='midea-ieco-Cron-Jobs sind bereits eingetragen. Ueberspringe, um Duplikate zu vermeiden.' ;;
         cron_added)        en='Cron jobs installed for user %s.'
                            de='Cron-Jobs eingetragen fuer Benutzer %s.' ;;
+        cron_kept_unmarked) en='Existing cron line(s) without the midea-ieco marker already schedule %s. Skipping those jobs so no duplicate is added; to switch to the managed lines above, replace the existing line(s) with them.'
+                            de='Bestehende Cron-Zeile(n) ohne den midea-ieco-Marker planen bereits %s. Diese Jobs werden uebersprungen, damit kein Duplikat entsteht; um auf die oben gedruckten verwalteten Zeilen umzustellen, ersetze die bestehende(n) Zeile(n) durch sie.' ;;
+        cron_tool_ieco)    en='the iECO job (midea_ieco_ensure.py)'
+                           de='den iECO-Job (midea_ieco_ensure.py)' ;;
+        cron_tool_refresh) en='the token refresh (midea_refresh_tokens.py)'
+                           de='den Token-Refresh (midea_refresh_tokens.py)' ;;
+        cron_tool_reboot)  en='the @reboot catch-up (midea_refresh_tokens.py --only-if-due)'
+                           de='den Nachholer (@reboot, midea_refresh_tokens.py --only-if-due)' ;;
         cron_lang_missing) en='Your existing cron jobs do not set MIDEA_IECO_LANG, so they log in English (cron runs without a locale). Your crontab is left untouched - to switch them to "%s", replace the midea-ieco lines with:'
                            de='Deine bestehenden Cron-Jobs setzen MIDEA_IECO_LANG nicht und protokollieren daher auf Englisch (Cron laeuft ohne Locale). Deine Crontab bleibt unangetastet - um sie auf "%s" umzustellen, ersetze die midea-ieco-Zeilen durch:' ;;
         cron_read_unstable) en='Reading the current crontab returned different results twice in a row - something is wrong with it. Nothing has been written; please add the lines above by hand.'
@@ -536,11 +544,11 @@ CRON_MARKER="# midea-ieco-managed"
 
 # Laengen-Notbremse fuer die quote-bewusste Zeilenzerlegung (cron_tokenize_line):
 # sie kostet quadratisch mit der Zeilenlaenge und laeuft bei jedem Installer-Start
-# ueber jede markierte Zeile. Ueber dieser Schranke wird eine Zeile nicht
-# zerlegt - in cron_scan_tools UND _cron_line_is_catchup dieselbe Zahl, deshalb
-# hier EINMAL benannt. Die Herleitung (naechster Zweierwert ueber dem groessten
-# vom Installer erzeugten Worst Case von 32921 Zeichen) steht am Nutzungsort in
-# cron_scan_tools.
+# ueber jede aktive Zeile, die den Vorfilter passiert. Ueber dieser Schranke wird
+# eine Zeile nicht zerlegt - in cron_scan_tools UND _cron_line_is_catchup dieselbe
+# Zahl, deshalb hier EINMAL benannt. Die Herleitung (naechster Zweierwert ueber dem
+# groessten vom Installer erzeugten Worst Case von 32921 Zeichen) steht am
+# Nutzungsort in cron_scan_tools.
 CRON_TOKENIZE_MAX_LEN=65536
 
 # Ist der Wert einer MIDEA_IECO_LANG-Zuweisung WIRKSAM? Ein leerer Wert zaehlt
@@ -867,9 +875,37 @@ _cron_line_is_catchup() {   # $1 = Cron-Zeile; braucht cron_tokenize_line
     return 1
 }
 
+# Erkennt, welche Werkzeuge in AKTIVEN (nicht auskommentierten) Cron-Zeilen
+# vorkommen - markiert oder nicht. Das Marker-Gate (soll ueberhaupt ein Hinweis
+# kommen?) liegt beim Aufrufer: cron_missing_managed_lines kehrt ohne Marker im
+# gesamten Bestand frueh zurueck, cron_plan_appends (Schreibzweig) fragt ohne
+# Gate. Unmarkierte Bestandszeilen zaehlen dabei genauso als vorhanden wie
+# markierte: sonst haengt der Installer fuer ein laufendes Werkzeug eine zweite
+# Zeile an, und der Inaktiv-Hinweis meldet es faelschlich als fehlend.
+#
+# Cron-Grammatik: eine eigenstaendige Zuweisung ('NAME = wert') ist kein Job.
+# Ohne diese Ausnahme zaehlte ihr Wert - etwa PATH=/opt/midea-ieco - ueber den
+# Basisnamen als iECO-Job und liesse den Schreibzweig die Zeile ueberspringen.
+#
+# Vorfilter vor dem Tokenizer: die Zerlegung entfernt ' " \ und bildet erst
+# danach den Basisnamen (mid''ea_ieco_ensure.py und mi\dea_ieco_ensure.py
+# ergeben beide midea_ieco_ensure.py). Deshalb wird die Zeile um genau diese
+# Zeichen gestrippt und nur zerlegt, wenn danach noch 'midea' vorkommt. Ein
+# Treffer kann dabei nicht verloren gehen - die Strippung entfernt nur Zeichen,
+# jeder Token mit midea im Basisnamen bleibt also in der gestrippten Zeile als
+# Teilstring enthalten; die Fehlrichtung ist hoechstens ein unnoetiger
+# Tokenizer-Lauf. Quotehaltige Fremdzeilen kosten so nur die O(n)-Strippung.
+#
+# Richtung der Unsicherheit: im Zweifel zaehlt ein Job als VORHANDEN (Skriptnamen
+# per Praefix, gequotete Aufrufe zaehlen). Ein fehlender Hinweis kostet nichts,
+# der Rat zu einer zweiten Zeile dagegen zwei Verbindungen alle 20 Minuten.
+# Restgrenzen (KNOWN_GAPS Luecke 8): ein Nicht-Job-Token, dessen Basisname
+# zufaellig ein Werkzeugname ist (etwa ein Pfadargument auf midea-ieco), gilt
+# als vorhanden; Zuweisungszeilen sind ueber die Cron-Grammatik ausgenommen.
 cron_scan_tools() {   # $1 = Crontab; Gate (Marker vorhanden?) liegt beim Aufrufer
     CRON_MISSING_IECO=0; CRON_MISSING_REFRESH=0
-    local line trimmed i base part have_ieco=0 have_refresh=0 prev_was_cd=0
+    CRON_HAS_REBOOT=0
+    local line trimmed raw i base part have_ieco=0 have_refresh=0 prev_was_cd=0
     # Je Zeile gesammelt und erst am Zeilenende verrechnet. Grund: die
     # '@reboot'-Nachhol-Zeile ruft midea_refresh_tokens.py auf, ist aber NICHT
     # der Wochenlauf. Ihr Refresh-Aufruf darf nicht als Wochenlauf zaehlen -
@@ -877,6 +913,8 @@ cron_scan_tools() {   # $1 = Crontab; Gate (Marker vorhanden?) liegt beim Aufruf
     # genau in dem Fall, fuer den er existiert. Ob eine Zeile der Nachholer ist,
     # beantwortet der gemeinsame _cron_line_is_catchup (dieselbe Quelle wie beim
     # Sprachhinweis); ihr iECO-Anteil - untypisch, aber moeglich - zaehlt weiter.
+    # CRON_HAS_REBOOT haelt fest, ob ueberhaupt ein Nachholer laeuft - der
+    # Planer (cron_plan_appends) ueberspringt dann seine Zeile.
     local line_ieco=0 line_refresh=0
     # Die drei Token-Arrays gehoeren dem Tokenizer, leben aber nur fuer diesen
     # Aufruf: bash reicht 'local' dynamisch an die gerufene Funktion weiter, so
@@ -885,7 +923,10 @@ cron_scan_tools() {   # $1 = Crontab; Gate (Marker vorhanden?) liegt beim Aufruf
     while IFS= read -r line; do
         trimmed="${line#"${line%%[![:space:]]*}"}"
         case "$trimmed" in '#'*) continue ;; esac
-        case "$line" in *"$CRON_MARKER"*) : ;; *) continue ;; esac
+        # Eigenstaendige Zuweisung: cron legt eine Umgebungsvariable an, die
+        # Zeile ist kein Job (man 5 crontab). Regex statt Glob, weil ein Glob
+        # wie [A-Za-z_]*=* auch 'foo bar = wert' faengt.
+        if [[ "$trimmed" =~ ^[A-Za-z_][A-Za-z0-9_]*[[:space:]]*= ]]; then continue; fi
         # Notbremse gegen eine absurd lange Zeile: die Zerlegung kostet
         # quadratisch mit der Zeilenlaenge, und der Hinweis laeuft bei jedem
         # Start des Installers. Gemessen fuer 16000 Zeichen: 1,5 s unter
@@ -919,6 +960,13 @@ cron_scan_tools() {   # $1 = Crontab; Gate (Marker vorhanden?) liegt beim Aufruf
         # Zeile knapp darunter kostet je Installerstart bis zu rund 100 s.
         # Der Installer selbst erzeugt so etwas nicht.
         if [ "${#line}" -gt "$CRON_TOKENIZE_MAX_LEN" ]; then continue; fi
+        # Vorfilter exakt gegenueber der Quote-/Backslash-Zerlegung des
+        # Tokenizers (siehe Funktionskopf): erst dieselben Zeichen entfernen,
+        # dann auf 'midea' pruefen. Eine rohe Suche wuerde
+        # mid''ea_ieco_ensure.py und mi\dea_ieco_ensure.py uebersehen und damit
+        # einen laufenden Job als fehlend werten (Duplikat im Schreibzweig).
+        raw="${line//\'/}"; raw="${raw//\"/}"; raw="${raw//\\/}"
+        case "$raw" in *midea*) : ;; *) continue ;; esac
         cron_tokenize_line "$line"
         prev_was_cd=0
         line_ieco=0; line_refresh=0
@@ -989,10 +1037,16 @@ cron_scan_tools() {   # $1 = Crontab; Gate (Marker vorhanden?) liegt beim Aufruf
         # Der Nachholer selbst wird bewusst NICHT eingefordert: eine
         # Bestandsinstallation hat ihn nicht, und ihn zu verlangen hiesse, dem
         # gesamten Bestand beim naechsten Re-Run einen fehlenden Job zu melden,
-        # den es nie gab (KNOWN_GAPS).
+        # den es nie gab (KNOWN_GAPS). Fuer den Schreibzweig wird seine
+        # Anwesenheit aber in CRON_HAS_REBOOT vermerkt, damit er nicht doppelt
+        # angehaengt wird.
         if [ "$line_ieco" -eq 1 ]; then have_ieco=1; fi
-        if [ "$line_refresh" -eq 1 ] && ! _cron_line_is_catchup "$line"; then
-            have_refresh=1
+        if [ "$line_refresh" -eq 1 ]; then
+            if _cron_line_is_catchup "$line"; then
+                CRON_HAS_REBOOT=1
+            else
+                have_refresh=1
+            fi
         fi
     done <<< "$1"
     if [ "$have_ieco" -eq 0 ]; then CRON_MISSING_IECO=1; fi
@@ -1007,6 +1061,38 @@ cron_missing_managed_lines() {   # $1 = bestehende Crontab
     CRON_MISSING_REFRESH=0
     case "$1" in *"$CRON_MARKER"*) : ;; *) return 0 ;; esac
     cron_scan_tools "$1"
+    return 0
+}
+
+# Plant fuer den Schreibzweig, welche verwalteten Cron-Zeilen noch angehaengt
+# werden muessen (Ergebnis in CRON_KEEP_* und CRON_ADD_*, global wie die
+# MISSING-Flags). KEEP_x=1 heisst: eine aktive bestehende Zeile - markiert oder
+# nicht - uebernimmt den Job; ADD_x=1 heisst: die Zeile fehlt und wird
+# angehaengt (ADD = !KEEP). Der Nachholer gilt als vorhanden, wenn
+# cron_scan_tools eine Nachholer-Zeile gefunden hat (CRON_HAS_REBOOT); der
+# Wochenlauf bleibt davon unabhaengig, weil der Nachholer kein Ersatz fuer ihn
+# ist. Anders als cron_missing_managed_lines gibt es hier kein Marker-Gate: der
+# Schreibzweig laeuft nur ohne Marker im Bestand, und genau dann sollen
+# unmarkierte Zeilen den Job uebernehmen statt ein Duplikat anzulegen.
+cron_plan_appends() {   # $1 = bestehende Crontab
+    cron_scan_tools "$1"
+    if [ "$CRON_MISSING_IECO" -eq 1 ]; then
+        CRON_KEEP_IECO=0; CRON_ADD_IECO=1
+    else
+        CRON_KEEP_IECO=1; CRON_ADD_IECO=0
+    fi
+    if [ "$CRON_MISSING_REFRESH" -eq 1 ]; then
+        CRON_KEEP_REFRESH=0; CRON_ADD_REFRESH=1
+    else
+        CRON_KEEP_REFRESH=1; CRON_ADD_REFRESH=0
+    fi
+    if [ "$CRON_HAS_REBOOT" -eq 1 ]; then
+        CRON_KEEP_REBOOT=1; CRON_ADD_REBOOT=0
+    else
+        CRON_KEEP_REBOOT=0; CRON_ADD_REBOOT=1
+    fi
+    # Explizit 0: wie cron_scan_tools, unter 'set -e' wuerde ein falscher
+    # letzter Test den Schreibzweig abbrechen.
     return 0
 }
 
@@ -1954,10 +2040,45 @@ if command -v crontab &>/dev/null; then
             print_cron_lang_hint "$EXISTING_CRON"
             print_cron_missing_hint "$EXISTING_CRON"
         else
+            # Keine verwaltete Zeile im Bestand - aber vielleicht eine
+            # UNMARKIERTE, die einen Job schon uebernimmt. Der Planer prueft
+            # dieselbe Erkennung wie der Inaktiv-Hinweis und meldet je Werkzeug,
+            # ob eine aktive Zeile den Job uebernimmt (KEEP) oder die Zeile
+            # fehlt (ADD). Uebersprungene Jobs werden benannt, statt still eine
+            # zweite Zeile anzulegen: ein doppelter Job laeuft alle 20 Minuten
+            # gegen Anlagen, die nur eine Verbindung vertragen - die Crontab
+            # des Nutzers bleibt dabei unangetastet (append-only).
+            cron_plan_appends "$EXISTING_CRON"
+            _kept=""
+            if [ "$CRON_KEEP_IECO" -eq 1 ]; then
+                _kept="$(t cron_tool_ieco)"
+            fi
+            if [ "$CRON_KEEP_REFRESH" -eq 1 ]; then
+                if [ -n "$_kept" ]; then
+                    _kept="$_kept, $(t cron_tool_refresh)"
+                else
+                    _kept="$(t cron_tool_refresh)"
+                fi
+            fi
+            if [ "$CRON_KEEP_REBOOT" -eq 1 ]; then
+                if [ -n "$_kept" ]; then
+                    _kept="$_kept, $(t cron_tool_reboot)"
+                else
+                    _kept="$(t cron_tool_reboot)"
+                fi
+            fi
+            if [ -n "$_kept" ]; then
+                warn "$(t cron_kept_unmarked "$_kept")"
+            fi
+            # Anhaengen per if-Block, kein '[[ ]] && echo': unter 'set -e'/
+            # 'pipefail' wuerde der letzte falsche Test die Pipeline und damit
+            # den Schreibvorgang abbrechen. Die Logrotate-Zeile wird immer
+            # angehaengt - sie traegt keinen Werkzeugnamen und ist wirkungsgleich,
+            # auch wenn eine unmarkierte sie schon hat.
             { echo "$EXISTING_CRON"
-              echo "$CRON_LINE_IECO"
-              echo "$CRON_LINE_REFRESH"
-              echo "$CRON_LINE_REBOOT"
+              if [ "$CRON_ADD_IECO" -eq 1 ]; then echo "$CRON_LINE_IECO"; fi
+              if [ "$CRON_ADD_REFRESH" -eq 1 ]; then echo "$CRON_LINE_REFRESH"; fi
+              if [ "$CRON_ADD_REBOOT" -eq 1 ]; then echo "$CRON_LINE_REBOOT"; fi
               echo "$CRON_LINE_LOGROTATE"
             } | crontab -
             ok "$(t cron_added "$(whoami)")"
