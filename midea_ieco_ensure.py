@@ -336,6 +336,11 @@ _MESSAGES: dict[str, tuple[str, str]] = {
         "field 'port' is not numeric (%s)",
         "Feld 'port' ist nicht numerisch (%s)"),
     # --- main() -------------------------------------------------------------
+    "main_msmart_missing": (
+        "ERROR: msmart-ng is not installed in the active Python interpreter. "
+        "Is the venv active? Install it e.g. with: venv/bin/pip install msmart-ng",
+        "FEHLER: msmart-ng ist im aktiven Python-Interpreter nicht installiert. "
+        "Ist die venv aktiv? Installation z.B. mit: venv/bin/pip install msmart-ng"),
     "cli_description": (
         "Ensures that iECO is active on Midea air conditioners.",
         "Stellt sicher, dass iECO auf Midea-Klimaanlagen aktiv ist."),
@@ -1014,6 +1019,19 @@ async def main() -> None:
     if args.target is None or args.target == TARGET_LIST:
         print_overview()
         sys.exit(0)
+
+    # Fruehzeitige, klare Meldung statt eines rohen Tracebacks mitten im Lauf,
+    # falls msmart-ng im aktiven Interpreter fehlt (connect_and_refresh
+    # importiert es erst spaet per Lazy-Import). Bewusst ERST nach parse_args
+    # und nach der netzwerkfreien Uebersicht (`list` bleibt ohne msmart
+    # nutzbar); VOR load_config() und jedem Geraetezugriff - symmetrisch zur
+    # msmart-Pruefung in midea_refresh_tokens.main(). Reine
+    # Verfuegbarkeitspruefung ueber das Top-Paket, genau wie dort.
+    try:
+        import msmart  # noqa: F401  (reine Verfuegbarkeitspruefung)
+    except ImportError:
+        print(t("main_msmart_missing"), file=sys.stderr)
+        sys.exit(1)
 
     config = load_config()
     # Nicht-Objekt-Eintraege (nur durch Hand-Edit moeglich) koennen keine

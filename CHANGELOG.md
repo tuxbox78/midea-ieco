@@ -7,6 +7,12 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Fixed
+- **`midea_ieco_ensure.py` now stops with a clear message when `msmart-ng` is
+  missing.** An `all` or `<name>` run fell into a raw `ModuleNotFoundError`
+  traceback from the lazy import in `connect_and_refresh`. `main()` now checks
+  for the package right after the built-in overview (`list` stays usable without
+  it) and before `devices.json` is read, exiting 1 with the same message
+  `midea_refresh_tokens.py` already prints.
 - **A large crontab no longer gets the cron jobs a second time.** `install.sh`
   looked for its marker with `echo ... | grep -q` under `pipefail`. `grep` exits
   at the first match, `echo` then fails on the closed pipe, and the whole check

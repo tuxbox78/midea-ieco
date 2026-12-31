@@ -42,8 +42,9 @@ Contents:
   guards, the stamp order, the merge that must not erase) was confirmed to turn
   the suite red, and the same was done for the installer's two crontab scanners.
 - `test_ensure.py` — unit tests for `midea_ieco_ensure.py` (config loading, the
-  apply-retry hardening, and the offline `list`/no-argument overview — exit 0,
-  no network contact, and never prints token/key).
+  apply-retry hardening, the offline `list`/no-argument overview — exit 0,
+  no network contact, and never prints token/key — and the msmart-missing
+  preflight of the control path, run in a subprocess with `msmart` blocked).
 - `test_apply.py` — unit tests for `midea_apply.py` (the iECO-only property
   write and its fallbacks) plus a contract test against the real `msmart-ng`,
   which is skipped when the library is not installed.

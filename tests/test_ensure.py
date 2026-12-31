@@ -1019,6 +1019,76 @@ class OverviewWithoutMsmartAnywhereTests(unittest.TestCase):
         self.assertIn("install.sh", result.stdout)
 
 
+class MainWithoutMsmartTests(unittest.TestCase):
+    """Fehlt msmart-ng, bricht der Steuerungspfad (all / <name>) mit klarer
+    Meldung und Exit 1 ab, BEVOR devices.json gelesen oder ein Geraet
+    kontaktiert wird - symmetrisch zur msmart-Vorabpruefung in
+    midea_refresh_tokens.main(). Frueher lief der Lazy-Import in
+    connect_and_refresh in einen rohen ModuleNotFoundError-Traceback.
+
+    In-Process-Tests sehen die Attrappe aus _stub_msmart (die Vorabpruefung
+    passiert dort); dieser Pfad wird im Unterprozess mit blockiertem
+    sys.modules['msmart'] = None geprueft und laeuft damit unabhaengig von
+    der Umgebung des Ausfuehrenden."""
+
+    def _run(self, argv, devices_json=None, lang="en"):
+        work = tempfile.mkdtemp()
+        self.addCleanup(lambda: shutil.rmtree(work, ignore_errors=True))
+        for path in sorted(REPO_DIR.glob("*.py")):
+            shutil.copy(path, work)
+        if devices_json is not None:
+            (Path(work) / "devices.json").write_text(devices_json, encoding="utf-8")
+        target = os.path.join(work, "midea_ieco_ensure.py")
+        code = (
+            "import runpy, sys\n"
+            f"sys.path.insert(0, {work!r})\n"
+            "sys.modules['msmart'] = None\n"
+            f"sys.argv = {['midea_ieco_ensure.py'] + argv!r}\n"
+            f"runpy.run_path({target!r}, run_name='__main__')\n"
+        )
+        return subprocess.run([sys.executable, "-c", code], capture_output=True,
+                              text=True, cwd=work,
+                              env={**os.environ, "MIDEA_IECO_LANG": lang})
+
+    def test_all_exits_1_with_clear_message_and_no_traceback(self):
+        # Vollstaendiges Geraet, damit der Lauf ohne Vorabpruefung wirklich bis
+        # connect_and_refresh und damit in den Lazy-Import gelangt waere.
+        devices = json.dumps({"devices": [{
+            "name": "W", "ip": "192.0.2.1", "id": 1, "token": "t", "key": "k"}]})
+        result = self._run(["all"], devices_json=devices)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(mie._MESSAGES["main_msmart_missing"][0], result.stderr)
+        combined = result.stdout + result.stderr
+        self.assertNotIn("Traceback", combined)
+        # Kein Geraetezugriff: die Gesamtergebnis-Zeile des Laufs erscheint nicht.
+        # Aus dem Katalog abgeleitet statt als Literal, damit eine Umformulierung
+        # die Zusicherung nicht still entwertet.
+        self.assertNotIn(mie._MESSAGES["main_result_ok"][0], result.stdout)
+        self.assertNotIn(mie._MESSAGES["main_result_error"][0], result.stdout)
+
+    def test_named_target_exits_1_with_clear_message(self):
+        devices = json.dumps({"devices": [{
+            "name": "W", "ip": "192.0.2.1", "id": 1, "token": "t", "key": "k"}]})
+        result = self._run(["W"], devices_json=devices)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(mie._MESSAGES["main_msmart_missing"][0], result.stderr)
+        self.assertNotIn("Traceback", result.stdout + result.stderr)
+
+    def test_preflight_runs_before_loading_config(self):
+        # Ohne devices.json wuerde load_config() mit Exit 1 und Config-Meldung
+        # abbrechen. Kommt stattdessen die msmart-Meldung, steht die
+        # Vorabpruefung davor - wie bei midea_refresh_tokens.main().
+        result = self._run(["all"])
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(mie._MESSAGES["main_msmart_missing"][0], result.stderr)
+        self.assertNotIn("Traceback", result.stdout + result.stderr)
+
+    def test_message_is_german_when_selected(self):
+        result = self._run(["all"], lang="de")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(mie._MESSAGES["main_msmart_missing"][1], result.stderr)
+
+
 class MalformedEntryDeviceSelectionTests(unittest.TestCase):
     """Auch der Steuerungspfad (all / <name>) - nicht nur die Uebersicht - darf
     an einem Nicht-Objekt-Eintrag in devices.json NICHT mit TypeError abbrechen:
