@@ -4,6 +4,8 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) ![Python](https://img.shields.io/badge/Python-3.11%2B-blue.svg) ![Platforms](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-informational.svg)
 
+> 🌐 **Project page:** [English](https://f-seidel.de/midea-ieco.html) · [Deutsch](https://f-seidel.de/de/midea-ieco.html)
+
 **Keep iECO reliably enabled on your Midea PortaSplit — automatically, locally, without the app.**
 
 Small, reliable command-line tools for local control of the **iECO mode** (and general power/status) of Midea air conditioners, including the Midea PortaSplit and compatible models from Comfee, Toshiba, Carrier, Klimaire, and others. They avoid relying on an unstable cloud connection during normal operation.
