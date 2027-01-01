@@ -325,10 +325,12 @@ it.
 
 ### 8. What the inactive-job notice cannot see
 
-`print_cron_missing_hint` looks at marked, active lines and splits each into tokens
-the way `/bin/sh` would: single and double quotes group, a backslash escapes the
-next character, `;`, `&`, `|`, `<`, `>`, `(` and `)` separate, and an unquoted `#`
-at the start of a word ends the line. It then compares each token's **basename** —
+`print_cron_missing_hint` looks at all active lines — marked or not, as long as the
+crontab carries the marker (the gate in `cron_missing_managed_lines`) — and splits
+each into tokens the way `/bin/sh` would: single and double quotes group, a
+backslash escapes the next character, `;`, `&`, `|`, `<`, `>`, `(` and `)` separate,
+and an unquoted `#` at the start of a word ends the line. It then compares each
+token's **basename** —
 `midea_ieco_ensure*` / `midea-ieco` and `midea_refresh_tokens*` /
 `midea-ieco-refresh-tokens` — skipping the operand of `cd` and the target of an
 output redirection. Whole-line substring matching is not an option: the marker
@@ -377,9 +379,9 @@ What that leaves, all print-only:
 Three more of these were found by fuzzing against an execution oracle, and they
 deserve their own paragraph because — unlike the exotica above — they fire on the
 **default install directory**, where the basename is `midea-ieco`. All three
-silence a half of the notice that should have spoken, so a genuinely deleted iECO
-job goes unmentioned — which is the very situation the notice exists for (measured
-against the current code, each alongside the logrotate-only counter-check that
+silenced a half of the notice that should have spoken, so a genuinely deleted iECO
+job went unmentioned — which is the very situation the notice exists for (measured
+before this round's fix, each alongside the logrotate-only counter-check that
 still reports both jobs missing):
 
 - **A `cd` inside a quoted sub-command.** The sub-split re-splits `sh -c '…'` but
@@ -388,18 +390,22 @@ still reports both jobs missing):
   counts the directory as the iECO job.
 - **`cd` with an option.** Only the *first* token after `cd` is skipped, so
   `cd -P /opt/local/midea-ieco` skips `-P` and then scans the directory.
-- **An assignment line that carries the marker.** `FOO=/opt/local/midea-ieco` is
-  not a job at all — cron treats it as an environment assignment — but it is a
-  marked, non-comment line, so its value is tokenized like a command field. The
-  same holds for a value pointing into the default *bin* directory
+- **An assignment line that carries the marker — closed 2027-01-01 (`bb1ceb9`).**
+  `FOO=/opt/local/midea-ieco` is not a job at all — cron treats it as an
+  environment assignment — but it was a non-comment line, so its value was
+  tokenized like a command field, and the basename `midea-ieco` counted as the
+  iECO job. The same held for a value pointing into the default *bin* directory
   (`/opt/local/bin/midea-ieco`), which is where the wrapper of that name actually
-  lives.
+  lives; with the scanner looking at unmarked active lines too, the trap applied
+  marked or not. `cron_scan_tools` now skips standalone assignments
+  (`^[A-Za-z_][A-Za-z0-9_]*[[:space:]]*=`, applied to the line with leading
+  whitespace stripped) as cron environment assignments, and the write branch uses
+  the same scanner, so such a line no longer makes it skip a real job either.
 
-None of the three is fixed here. The first two would each push the check further
-into re-implementing shell semantics, which this file's history shows to be where
-the defects come from; the third would mean teaching the scanner cron's own
-grammar for assignment lines. All three point the same, cheap way — silence about
-a job that is not running — which is why they are recorded instead.
+The first two are not fixed. Both would push the check further into
+re-implementing shell semantics, which this file's history shows to be where the
+defects come from. They point the same, cheap way — silence about a job that is
+not running — which is why they are recorded instead.
 
 Where the check is unsure it counts a job as present — with two deliberate
 exceptions, because there nothing measurably runs: what stands behind a comment
@@ -413,42 +419,76 @@ connection — the notice therefore quotes nothing and only prints.
 
 ### 9. The installer still creates a duplicate job for an unmarked existing line
 
+**Closed 2027-01-01** — the write branch and the inactive-job notice now use the
+same scanner, which looks at every active line, marked or not (`bb1ceb9`), and the
+end-to-end runs in `tests/test_install.sh` pin the behaviour (`c33c0e9`). The
+description below is kept as the record of what was wrong.
+
 `fc51679`'s commit message says the notice makes "a duplicate cron job structurally
-impossible". That is true of the notice, which only prints, and not of the
-installer. The write branch decides on the marker alone (`grep -qF "$CRON_MARKER"`),
-so a crontab that already runs `midea_ieco_ensure.py` from a **hand-written,
-unmarked** line looks untouched to it: a fresh onboarding run appends its own
+impossible". That was true of the notice, which only prints, and not of the
+installer. The write branch decided on the marker alone (`grep -qF "$CRON_MARKER"`),
+so a crontab that already ran `midea_ieco_ensure.py` from a **hand-written,
+unmarked** line looked untouched to it: a fresh onboarding run appended its own
 marked line on top. Measured end to end — one job in, two out, with an
 "[OK] cron jobs installed" message.
 
 *Cost:* real, not cosmetic — two jobs every 20 minutes against units that tolerate
-a single local connection. *Cheapest fix:* have the write branch run the same
-token check as the notice over the whole crontab, marked or not, and skip the line
-whose tool is already scheduled. Not done here because it moves a decision from
-"did we write this?" to "does something like this exist?", which needs its own
-round of fixtures; written down rather than left to be rediscovered.
+a single local connection. *Fix:* the write branch runs the same token check as the
+notice over the whole crontab, marked or not (`cron_scan_tools`, which also skips
+cron environment assignments), and plans with `cron_plan_appends`: only the lines
+whose job is not already scheduled are appended (the log-rotation line always). The
+unmarked line itself is left untouched — the crontab stays append-only — and the
+skipped jobs are named in a warning (`cron_kept_unmarked`) that points at the
+managed lines above to replace them. The inactive-job notice inherits the wider
+view through the same scanner, so it no longer reports a job as missing when an
+unmarked active line runs it while some other line carries the marker.
 
 Narrower since December 2026: the cron examples in both READMEs now carry the
 marker and `MIDEA_IECO_LANG`, pinned by `test_install.sh`, so a newly copied
 line is recognised. Lines copied earlier, or written by hand without the marker,
-are still duplicated.
+were still duplicated until this fix.
 
-Two things that were easy to assume otherwise, both checked in the code:
+Two things that were easy to assume otherwise, both checked in the code before the
+fix:
 
-- **Nothing else catches it either.** Both notices are gated on the marker
+- **Nothing else caught it either.** Both notices are gated on the marker
   internally — the language check skips any line that lacks it, and the
   inactive-job check returns early when no line in the crontab carries one — so an
-  unmarked pre-existing line is invisible at *both* call sites, the onboarding one
+  unmarked pre-existing line was invisible at *both* call sites, the onboarding one
   and the re-run one. The re-run does not compensate for the write branch with a
-  warning; it simply stays quiet too.
+  warning; it simply stays quiet too. (The language check is still marker-only; see
+  the remaining limits below.)
 - **The same blind spot has a mirror image on the notice side, and it points the
-  expensive way.** When a tool runs only from an unmarked line while some *other*
-  line carries the marker, the gate opens, the unmarked line is skipped, and the
-  notice reports the job as missing — advice to add a line for a job that is
+  expensive way.** When a tool ran only from an unmarked line while some *other*
+  line carried the marker, the gate opened, the unmarked line was skipped, and the
+  notice reported the job as missing — advice to add a line for a job that is
   already running, which is the one direction this project cannot afford. Fuzzing
   against an execution oracle put 262 of 2200 generated cases in this class. It is
-  the same root cause as this gap, seen from the other end, and closing the write
-  branch as sketched above would not close this one.
+  the same root cause as this gap, seen from the other end; the same scanner
+  change closes both.
+
+*Measured:* the end-to-end runs `onbkept1`–`onbkept4` and `onbrerun1`/`onbrerun2`
+in `tests/test_install.sh` drive the real installer with an unmarked old README
+iECO line, an unmarked weekly line, an unmarked catch-up line, an unmarked iECO and
+weekly combination, and the re-run branch with its counter-check; the installer
+suite runs 402 assertions. Unit fixtures pin the keep/add matrix (script names,
+`.sh` wrapper, bin wrappers, catch-up, assignment and comment lines, quote- and
+backslash-split names) and mirror fixtures pin the inactive-job notice.
+
+*Remaining limits:*
+
+- the token heuristic of gap 8 applies to unmarked lines too: a non-job token whose
+  basename is a tool name (e.g. a path argument ending in `midea-ieco`) counts as a
+  scheduled job; the write branch then skips that job with a visible warning instead
+  of silently leaving it out;
+- the log-rotation line is always appended; a duplicate next to an unmarked one is
+  harmless (same effect);
+- the language notice remains marker-only — an unmarked line without
+  `MIDEA_IECO_LANG` still gets no hint;
+- there is no writer lock for concurrent crontab changes (the double read against
+  transient read errors stays);
+- the `@reboot` catch-up line remains no replacement for the weekly run;
+- a line beyond the 65536-character length guard is still not scanned (see gap 10).
 
 ### 10. A line beyond the length guard is treated as missing
 
@@ -883,7 +923,8 @@ Recorded so the same wrong statements do not get re-derived from the history:
   now covered by patterns for both languages.
 - **"The installer never rewrites an existing crontab"** (both READMEs). True of
   the three notices, which only print; false of the installer, whose write branch
-  appends four lines when the marker is absent. See gap 9.
+  appends only the lines whose job is not already scheduled (the log-rotation line
+  is always appended) when the marker is absent. See gap 9.
 - **"51 pip calls"** (`tests/README.md`, `CHANGELOG.md`). Measured today: 55. The
   `onbwackel` sandbox added in `33aef36` contributes four.
 

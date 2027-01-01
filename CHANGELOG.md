@@ -7,6 +7,17 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Fixed
+- **The installer no longer adds duplicate cron jobs for unmarked existing
+  lines.** The write branch decided on the `# midea-ieco-managed` marker alone,
+  so a crontab that already ran `midea_ieco_ensure.py` or the token refresh from
+  a hand-written line without the marker got a second managed line appended on
+  top — two jobs every 20 minutes against units that tolerate one local
+  connection. The scanner now looks at every active line, marked or not (cron
+  environment assignments are skipped), so the write branch appends only the
+  lines whose job is not already scheduled (the log-rotation line always),
+  leaves unmarked lines untouched and names the skipped jobs in a warning; the
+  inactive-job notice no longer reports a running unmarked job as missing. Lines
+  copied from the earlier READMEs, which lacked the marker, are recognised too.
 - **`midea_ieco_ensure.py` now stops with a clear message when `msmart-ng` is
   missing.** An `all` or `<name>` run fell into a raw `ModuleNotFoundError`
   traceback from the lazy import in `connect_and_refresh`. `main()` now checks

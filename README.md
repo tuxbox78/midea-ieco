@@ -257,7 +257,7 @@ If you didn't use `install.sh`'s automatic cron setup, edit your crontab with `c
 0 3 * * 0 cd /opt/local/midea-ieco && MIDEA_IECO_LANG=en venv/bin/python3 midea_refresh_tokens.py --all >> refresh.log 2>&1 # midea-ieco-managed
 ```
 
-Keep the `# midea-ieco-managed` comment at the end of each line. It tells `install.sh` that these jobs exist, so a later run does not add them a second time (two jobs would mean two connections to a unit that tolerates one). If you copy only these two lines, the installer will not add the catch-up line or the log rotation below for you. If your crontab still holds these jobs without the comment, replace those lines rather than adding to them; mixing old and new lines makes the installer report running jobs as missing.
+Keep the `# midea-ieco-managed` comment at the end of each line. It tells `install.sh` that these jobs exist, so a later run does not add them a second time (two jobs would mean two connections to a unit that tolerates one). If you copy only these two lines, the installer will not add the catch-up line or the log rotation below for you. If your crontab still holds these jobs without the comment, replace those lines with the managed ones above rather than running both side by side: the installer recognises unmarked active lines and will not add a duplicate job, but it leaves them untouched, and the language check only looks at marked lines.
 
 Remember log rotation, for example with `logrotate` or simply:
 
@@ -296,10 +296,13 @@ lines for you to copy.
 That is a statement about the notices, not about the installer as a whole. If your
 crontab already carries the `# midea-ieco-managed` marker, nothing is written to it
 at all. If it does **not** carry the marker and you answer *yes* to the cron
-question, the installer appends its four lines to whatever your crontab already
-contains. It appends rather than replaces, and it refuses to write when reading the
-crontab twice gave different results — but it does write. A crontab you care about
-is worth a `crontab -l > crontab.backup` beforehand.
+question, the installer appends only the lines whose job is not already
+scheduled — the log-rotation line always. Active lines without the marker count as
+scheduled and are left untouched; a warning names the skipped jobs and points at
+the managed lines printed above to replace them. It appends rather than replaces,
+and it refuses to write when reading the crontab twice gave different results — but
+it does write. A crontab you care about is worth a `crontab -l > crontab.backup`
+beforehand.
 
 - **"at least one job is not active"** — your crontab carries the
   `# midea-ieco-managed` marker, so the installer counts it as already set up and
@@ -307,14 +310,14 @@ is worth a `crontab -l > crontab.backup` beforehand.
   which means that part of the product silently does not run at all. The missing line
   is printed ready to paste. A job that runs through `midea_ieco_ensure.sh` or through
   the `midea-ieco` / `midea-ieco-refresh-tokens` commands counts as active — you are
-  not being asked to add a second one. Two shapes can still fool it: a job started
-  from a line *without* our marker, and one invoked under a name the check cannot
-  know (a personal wrapper, a shell variable, a command substitution). Both make it
-  report a job that is in fact running, so check `crontab -l` before pasting —
-  adding a second line means two connections every 20 minutes to a unit that
-  tolerates one. The `@reboot` catch-up line is deliberately **not** counted among
-  the expected jobs: it is an addition rather than a replacement, and demanding it
-  would report a missing job to every installation that predates it.
+  not being asked to add a second one. One shape can still fool it: a job invoked
+  under a name the check cannot know (a personal wrapper, a shell variable, a
+  command substitution). That makes it report a job that is in fact running, so
+  check `crontab -l` before pasting — adding a second line means two connections
+  every 20 minutes to a unit that tolerates one. The `@reboot` catch-up line is
+  deliberately **not** counted among the expected jobs: it is an addition rather
+  than a replacement, and demanding it would report a missing job to every
+  installation that predates it.
 - **"reading the current crontab returned different results twice in a row"** — this
   appears only if you answer *yes* to the cron question, which the plain re-run
   described above never gets to ask: it stops before that point. You will see this

@@ -258,7 +258,7 @@ Falls du nicht die automatische Cron-Einrichtung von `install.sh` genutzt hast, 
 0 3 * * 0 cd /opt/local/midea-ieco && MIDEA_IECO_LANG=de venv/bin/python3 midea_refresh_tokens.py --all >> refresh.log 2>&1 # midea-ieco-managed
 ```
 
-Den Kommentar `# midea-ieco-managed` am Zeilenende stehen lassen. Er sagt `install.sh`, dass es diese Jobs schon gibt, sodass ein späterer Lauf sie nicht ein zweites Mal anlegt (zwei Jobs hießen zwei Verbindungen zu einer Anlage, die nur eine verträgt). Wer nur diese beiden Zeilen übernimmt, bekommt den Nachholer und die Log-Rotation darunter vom Installer nicht ergänzt. Stehen diese Jobs noch ohne den Kommentar in der Crontab, die alten Zeilen ersetzen statt neue danebenzusetzen; bei gemischtem Bestand meldet der Installer laufende Jobs als fehlend.
+Den Kommentar `# midea-ieco-managed` am Zeilenende stehen lassen. Er sagt `install.sh`, dass es diese Jobs schon gibt, sodass ein späterer Lauf sie nicht ein zweites Mal anlegt (zwei Jobs hießen zwei Verbindungen zu einer Anlage, die nur eine verträgt). Wer nur diese beiden Zeilen übernimmt, bekommt den Nachholer und die Log-Rotation darunter vom Installer nicht ergänzt. Stehen diese Jobs noch ohne den Kommentar in der Crontab, ersetze die alten Zeilen durch die verwalteten von oben, statt beide nebeneinander laufen zu lassen: der Installer erkennt unmarkierte aktive Zeilen und legt keinen doppelten Job an, lässt sie aber unangetastet, und die Sprachprüfung betrachtet nur markierte Zeilen.
 
 Log-Rotation nicht vergessen, z. B. mit `logrotate` oder einfach:
 
@@ -297,7 +297,10 @@ etwas** — sie zeigen nur Zeilen zum Übernehmen an.
 Das ist eine Aussage über die Hinweise, nicht über den Installer insgesamt. Trägt
 deine Crontab den Marker `# midea-ieco-managed`, wird gar nichts hineingeschrieben.
 Trägt sie ihn **nicht** und du beantwortest die Cron-Frage mit *ja*, hängt der
-Installer seine vier Zeilen an das an, was schon darin steht. Er hängt an, statt zu
+Installer nur die Zeilen an, deren Job noch nicht geplant ist — die
+Log-Rotation-Zeile immer. Aktive Zeilen ohne den Marker zählen als geplant und
+bleiben unangetastet; eine Warnung benennt die übersprungenen Jobs und verweist auf
+die oben gedruckten verwalteten Zeilen, um sie zu ersetzen. Er hängt an, statt zu
 ersetzen, und er schreibt nichts, wenn zweimaliges Lesen der Crontab
 Unterschiedliches ergab — aber er schreibt. Für eine Crontab, an der dir liegt,
 lohnt vorher ein `crontab -l > crontab.backup`.
@@ -308,15 +311,15 @@ lohnt vorher ein `crontab -l > crontab.backup`.
   auskommentiert, dieser Teil des Produkts läuft also still gar nicht. Die fehlende
   Zeile wird fertig zum Einfügen angezeigt. Ein Job, der über `midea_ieco_ensure.sh`
   oder über die Befehle `midea-ieco` / `midea-ieco-refresh-tokens` läuft, zählt als
-  aktiv — du wirst also nicht aufgefordert, eine zweite Zeile anzulegen. Zwei Formen
-  täuschen die Prüfung trotzdem: ein Job aus einer Zeile *ohne* unseren Marker und
-  einer, der unter einem Namen läuft, den die Prüfung nicht kennen kann (ein eigenes
-  Wrapper-Skript, eine Shell-Variable, eine Kommandosubstitution). Beide lassen sie
-  einen Job melden, der in Wahrheit läuft — prüfe deshalb vor dem Übernehmen
-  `crontab -l`: eine zweite Zeile bedeutet zwei Verbindungen alle 20 Minuten auf
-  eine Anlage, die nur eine verträgt. Die `@reboot`-Nachhol-Zeile zählt bewusst
-  **nicht** zu den erwarteten Jobs: sie ist ein Zusatz und kein Ersatz, und sie
-  einzufordern hieße, jeder älteren Installation einen fehlenden Job zu melden.
+  aktiv — du wirst also nicht aufgefordert, eine zweite Zeile anzulegen. Eine Form
+  täuscht die Prüfung trotzdem: ein Job, der unter einem Namen läuft, den die
+  Prüfung nicht kennen kann (ein eigenes Wrapper-Skript, eine Shell-Variable, eine
+  Kommandosubstitution). Das lässt sie einen Job melden, der in Wahrheit läuft —
+  prüfe deshalb vor dem Übernehmen `crontab -l`: eine zweite Zeile bedeutet zwei
+  Verbindungen alle 20 Minuten auf eine Anlage, die nur eine verträgt. Die
+  `@reboot`-Nachhol-Zeile zählt bewusst **nicht** zu den erwarteten Jobs: sie ist
+  ein Zusatz und kein Ersatz, und sie einzufordern hieße, jeder älteren
+  Installation einen fehlenden Job zu melden.
 - **„Das Lesen der aktuellen Crontab lieferte zweimal hintereinander
   Unterschiedliches"** — erscheint nur, wenn du die Cron-Frage mit *ja*
   beantwortest, und die stellt der oben beschriebene schlichte erneute Aufruf nie:

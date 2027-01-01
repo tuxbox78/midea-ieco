@@ -91,10 +91,19 @@ Contents:
   It also runs the **real installer end-to-end** in a fully stubbed sandbox —
   `--update`, and onboarding with and without discovered devices, with an empty
   crontab and with foreign jobs already in it — and asserts what actually reaches
-  `crontab -`, including that existing entries survive byte-identically. Nothing
-  leaves the sandbox — though that is a checkpoint someone has to re-run rather
-  than a standing assertion the suite makes (`KNOWN_GAPS.md`, gap 7): `HOME` and
-  the install/bin directories point into a temp dir and no network is touched.
+  `crontab -`, including that existing entries survive byte-identically. Unmarked
+  existing lines are covered as well: unit fixtures pin the keep/add planning for
+  unmarked iECO, weekly and `@reboot` lines (script names, the `.sh` wrapper, the
+  bin wrappers, assignment and comment lines, quote-split names), mirror fixtures
+  pin the inactive-job notice, and end-to-end runs onboard with an unmarked iECO
+  line, an unmarked weekly line, an unmarked catch-up line, a combination of two,
+  and the re-run branch with a counter-check — asserting the warning that names the
+  skipped jobs, that the unmarked line survives byte-identically, that no job is
+  added twice and that `--reconfigure` then reports the jobs as already installed
+  without the inactive-job notice. Nothing leaves the sandbox — though that is a
+  checkpoint someone has to re-run rather than a standing assertion the suite makes
+  (`KNOWN_GAPS.md`, gap 7): `HOME` and the install/bin directories point into a
+  temp dir and no network is touched.
   What actually keeps it there is the `unset` of the whole `MIDEA_IECO_*` family
   at the head of the file — `install.sh` resolves its install directory from
   `MIDEA_IECO_RESOLVED_DIR` first and exports that variable itself, so an
