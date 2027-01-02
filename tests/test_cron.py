@@ -308,7 +308,16 @@ class CronTestCase(unittest.TestCase):
         """Sichert Signalhandler/Dispositionen und die Thread-Signalmaske des
         Testprozesses und stellt beides im finally wieder her (jeder
         Signal-Subfall laeuft auf sauberem Zustand, nicht auf dem
-        Once/SIG_IGN-Zustand eines vorherigen Subfalls)."""
+        Once/SIG_IGN-Zustand eines vorherigen Subfalls).
+
+        Reihenfolge beim Verlassen: zuerst SIGINT/SIGTERM/SIGQUIT auf SIG_IGN
+        und alle drei entsperren, damit offene blockierte Signale verworfen
+        werden; erst danach alte Maske und alte Handler wiederherstellen.
+        Linux verwirft ein blockiertes Signal trotz SIG_IGN nicht
+        (sig_ignored() liefert fuer blockierte Signale false) und haelt es
+        pending; beim Entsperren nach Handler-Restore wuerde es sonst an den
+        wiederhergestellten Default-Handler zugestellt (Prozess
+        'Terminated')."""
         sigs = (signal.SIGINT, signal.SIGTERM, signal.SIGQUIT)
         old_handlers = {sig: signal.getsignal(sig) for sig in sigs}
         old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, set())
@@ -316,8 +325,11 @@ class CronTestCase(unittest.TestCase):
             yield
         finally:
             for sig in sigs:
-                signal.signal(sig, old_handlers[sig])
+                signal.signal(sig, signal.SIG_IGN)
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, set(sigs))
             signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
+            for sig in sigs:
+                signal.signal(sig, old_handlers[sig])
 
     def _inprocess_cmd_append(self, argv, stdin: bytes = b""):
         """Ruft mc.cmd_append in-process mit gepinntem stdin/stdout/stderr
@@ -4693,6 +4705,267 @@ class AppendTests(CronTestCase):
             self.assertEqual(ctx.exception.code, 143)
             self.assertEqual(fake2.kill_calls, 1)
             self.assertEqual(fake2.wait_calls, 1)
+
+    def test_40_signal_test_env_restores_after_pending_signal(self):
+        """A2 (Linux-CI 'Terminated' in test_37): _signal_test_env verwirft
+        beim Verlassen zuerst alle noch blockierten pending Signale aus
+        SIGINT/SIGTERM/SIGQUIT unter SIG_IGN und stellt erst danach alte
+        Maske und alte Handler (inkl. default_int_handler) exakt wieder
+        her. Linux verwirft ein blockiertes Signal trotz SIG_IGN nicht
+        (sig_ignored() liefert fuer blockierte Signale false) und haelt es
+        pending; beim Entsperren nach Handler-Restore wuerde es an den
+        wiederhergestellten Default-Handler zugestellt (Prozess
+        'Terminated'). Reihenfolge-Spy: vor dem Entsperren sind alle drei
+        Dispositionen SIG_IGN, alte Handler werden erst danach gesetzt;
+        normaler und Exception-Pfad, alter Zustand mit
+        default_int_handler fuer SIGINT und nichtleerer Maske (SIGUSR1).
+        Aufeinanderfolgende Subtests senden je Signal wiederholt ein
+        blockiertes SIG_IGN-Signal (kein Zustandsleck). Kindprozess mit
+        echtem SIG_DFL/default_int_handler: unter der alten Reihenfolge
+        beendet das pending SIGTERM den Prozess auf Linux."""
+        sigs = (signal.SIGINT, signal.SIGTERM, signal.SIGQUIT)
+        real_signal = signal.signal
+        real_mask = signal.pthread_sigmask
+        baseline_handlers = {sig: signal.getsignal(sig) for sig in sigs}
+        baseline_mask = signal.pthread_sigmask(signal.SIG_BLOCK, set())
+
+        def restore_baseline():
+            for sig in sigs:
+                real_signal(sig, baseline_handlers[sig])
+            real_mask(signal.SIG_SETMASK, baseline_mask)
+
+        def assert_teardown_contract(recorded, old_handlers, old_mask):
+            """Erste drei Ereignisse: alle drei auf SIG_IGN; dann ein
+            SIG_UNBLOCK aller drei; erst danach werden alte Handler gesetzt
+            und die alte Maske exakt wiederhergestellt."""
+            self.assertEqual(
+                sorted(
+                    evt[1] for evt in recorded[:3]
+                    if evt[0] == "signal" and evt[2] is signal.SIG_IGN
+                ),
+                sorted(sigs),
+                f"Teardown beginnt nicht mit SIG_IGN fuer alle drei: "
+                f"{recorded!r}",
+            )
+            unblock_idx = next(
+                (
+                    idx for idx, evt in enumerate(recorded)
+                    if evt[0] == "mask"
+                    and evt[1] == signal.SIG_UNBLOCK
+                    and set(evt[2]) >= set(sigs)
+                ),
+                None,
+            )
+            self.assertIsNotNone(
+                unblock_idx,
+                f"kein SIG_UNBLOCK fuer SIGINT/SIGTERM/SIGQUIT: "
+                f"{recorded!r}",
+            )
+            self.assertTrue(
+                all(
+                    evt[0] == "signal" and evt[2] is signal.SIG_IGN
+                    for evt in recorded[:unblock_idx]
+                ),
+                f"Handler/Maske vor dem Entsperren veraendert: "
+                f"{recorded!r}",
+            )
+            after = recorded[unblock_idx + 1:]
+            self.assertEqual(
+                [evt for evt in after if evt[0] == "mask"],
+                [("mask", signal.SIG_SETMASK, frozenset(old_mask))],
+                f"alte Maske nicht exakt wiederhergestellt: {recorded!r}",
+            )
+            restored = {
+                evt[1]: evt[2] for evt in after if evt[0] == "signal"
+            }
+            self.assertEqual(sorted(restored), sorted(sigs))
+            for sig in sigs:
+                self.assertIs(
+                    restored[sig], old_handlers[sig],
+                    f"Handler {sig.name} nicht exakt wiederhergestellt: "
+                    f"{recorded!r}",
+                )
+
+        try:
+            # ---- Reihenfolge-Spy: normaler Pfad und Exception-Pfad ----
+            for case in ("normal", "exception"):
+                with self.subTest(case=f"order-{case}"):
+                    delivered = []
+
+                    def old_term(signum, frame):
+                        delivered.append(signum)
+
+                    old_handlers = {
+                        signal.SIGINT: signal.default_int_handler,
+                        signal.SIGTERM: old_term,
+                        signal.SIGQUIT: signal.SIG_DFL,
+                    }
+                    old_mask = {signal.SIGUSR1}
+                    events = []
+
+                    def signal_spy(sig, handler):
+                        events.append(("signal", sig, handler))
+                        return real_signal(sig, handler)
+
+                    def mask_spy(how, mask):
+                        events.append(("mask", how, frozenset(mask)))
+                        return real_mask(how, mask)
+
+                    try:
+                        for sig, handler in old_handlers.items():
+                            real_signal(sig, handler)
+                        real_mask(signal.SIG_SETMASK, old_mask)
+                        raised = False
+                        with mock.patch.object(
+                            signal, "signal", side_effect=signal_spy
+                        ), mock.patch.object(
+                            signal, "pthread_sigmask", side_effect=mask_spy
+                        ):
+                            try:
+                                with self._signal_test_env():
+                                    events.clear()
+                                    for sig in sigs:
+                                        real_signal(sig, signal.SIG_IGN)
+                                    real_mask(signal.SIG_BLOCK, set(sigs))
+                                    os.kill(os.getpid(), signal.SIGTERM)
+                                    if case == "exception":
+                                        raise ValueError(
+                                            "simulierter Testfehler"
+                                        )
+                            except ValueError:
+                                raised = True
+                        recorded = list(events)
+                        self.assertEqual(
+                            raised, case == "exception",
+                            "Exception-Pfad nicht durchlaufen/verschluckt",
+                        )
+                        self.assertEqual(delivered, [])
+                        assert_teardown_contract(
+                            recorded, old_handlers, old_mask
+                        )
+                        for sig, handler in old_handlers.items():
+                            self.assertIs(signal.getsignal(sig), handler)
+                        self.assertEqual(
+                            signal.pthread_sigmask(signal.SIG_BLOCK, set()),
+                            old_mask,
+                        )
+                    finally:
+                        restore_baseline()
+
+            # ---- Pending-Signale je Signal, wiederholt, sequenziell ----
+            for sig in sigs:
+                with self.subTest(case=f"pending-{sig.name}"):
+                    for s in sigs:
+                        self.assertIs(
+                            signal.getsignal(s), baseline_handlers[s],
+                            f"Zustand vor {sig.name} nicht sauber",
+                        )
+                    self.assertEqual(
+                        signal.pthread_sigmask(signal.SIG_BLOCK, set()),
+                        baseline_mask,
+                    )
+                    delivered = []
+
+                    def make_sentinel(name, log):
+                        def handler(signum, frame):
+                            log.append(signum)
+                        handler.__name__ = name
+                        return handler
+
+                    old_handlers = {
+                        s: make_sentinel(f"old_{s.name}", delivered)
+                        for s in sigs
+                    }
+                    events = []
+
+                    def signal_spy(s, handler):
+                        events.append(("signal", s, handler))
+                        return real_signal(s, handler)
+
+                    def mask_spy(how, mask):
+                        events.append(("mask", how, frozenset(mask)))
+                        return real_mask(how, mask)
+
+                    try:
+                        for s, handler in old_handlers.items():
+                            real_signal(s, handler)
+                        real_mask(signal.SIG_SETMASK, set())
+                        with mock.patch.object(
+                            signal, "signal", side_effect=signal_spy
+                        ), mock.patch.object(
+                            signal, "pthread_sigmask", side_effect=mask_spy
+                        ):
+                            with self._signal_test_env():
+                                events.clear()
+                                for s in sigs:
+                                    real_signal(s, signal.SIG_IGN)
+                                real_mask(signal.SIG_BLOCK, set(sigs))
+                                os.kill(os.getpid(), sig)
+                                os.kill(os.getpid(), sig)
+                        recorded = list(events)
+                        self.assertEqual(delivered, [])
+                        assert_teardown_contract(
+                            recorded, old_handlers, set()
+                        )
+                        for s, handler in old_handlers.items():
+                            self.assertIs(signal.getsignal(s), handler)
+                        self.assertEqual(
+                            signal.pthread_sigmask(
+                                signal.SIG_BLOCK, set()
+                            ),
+                            set(),
+                        )
+                    finally:
+                        restore_baseline()
+
+            # ---- Kindprozess mit echtem Default-Handler ----
+            with self.subTest(case="child-default-handlers"):
+                tests_dir = os.path.dirname(os.path.abspath(__file__))
+                script = (
+                    "import os, signal, sys\n"
+                    "sys.path.insert(0, sys.argv[1])\n"
+                    "import test_cron\n"
+                    "tc = test_cron.CronTestCase()\n"
+                    "signal.signal(signal.SIGINT, "
+                    "signal.default_int_handler)\n"
+                    "signal.signal(signal.SIGTERM, signal.SIG_DFL)\n"
+                    "signal.signal(signal.SIGQUIT, signal.SIG_DFL)\n"
+                    "with tc._signal_test_env():\n"
+                    "    for s in (signal.SIGINT, signal.SIGTERM, "
+                    "signal.SIGQUIT):\n"
+                    "        signal.signal(s, signal.SIG_IGN)\n"
+                    "    signal.pthread_sigmask(signal.SIG_BLOCK, "
+                    "{signal.SIGINT, signal.SIGTERM, signal.SIGQUIT})\n"
+                    "    os.kill(os.getpid(), signal.SIGINT)\n"
+                    "    os.kill(os.getpid(), signal.SIGTERM)\n"
+                    "    os.kill(os.getpid(), signal.SIGTERM)\n"
+                    "    os.kill(os.getpid(), signal.SIGQUIT)\n"
+                    "assert signal.getsignal(signal.SIGINT) "
+                    "is signal.default_int_handler\n"
+                    "assert signal.getsignal(signal.SIGTERM) "
+                    "is signal.SIG_DFL\n"
+                    "assert signal.getsignal(signal.SIGQUIT) "
+                    "is signal.SIG_DFL\n"
+                    "assert signal.pthread_sigmask("
+                    "signal.SIG_BLOCK, set()) == set()\n"
+                    "sys.stdout.write('ok\\n')\n"
+                )
+                proc = subprocess.run(
+                    [sys.executable, "-B", "-c", script, tests_dir],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    env=self.env(),
+                    cwd=self.sandbox,
+                    check=False,
+                )
+                self.assertEqual(
+                    proc.returncode, 0,
+                    f"stdout={proc.stdout!r} stderr={proc.stderr!r}",
+                )
+                self.assertEqual(proc.stdout, b"ok\n")
+                self.assertEqual(proc.stderr, b"")
+        finally:
+            restore_baseline()
 
     def test_append_reads_stdin_before_lock_acquire(self):
         """K3: append liest stdin vollstaendig VOR dem Lock-Erwerb - bei
