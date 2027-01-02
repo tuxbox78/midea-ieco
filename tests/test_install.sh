@@ -99,7 +99,7 @@ LANG_CHOICE=de
 # 'set -u' nicht scheitert.
 CLEANUP_PATHS=()
 
-WORK="$(mktemp -d)"
+WORK="$(cd "$(mktemp -d)" && pwd -P)"
 trap 'rm -rf "$WORK"' EXIT
 
 # ---------------------------------------------------------------------------
