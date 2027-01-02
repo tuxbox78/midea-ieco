@@ -301,10 +301,37 @@ at all. If it does **not** carry the marker and you answer *yes* to the cron
 question, the installer appends only the lines whose job is not already
 scheduled — the log-rotation line always. Active lines without the marker count as
 scheduled and are left untouched; a warning names the skipped jobs and points at
-the managed lines printed above to replace them. It appends rather than replaces,
-and it refuses to write when reading the crontab twice gave different results — but
-it does write. A crontab you care about is worth a `crontab -l > crontab.backup`
-beforehand.
+the managed lines printed above to replace them. It appends rather than replaces.
+A crontab you care about is worth a `crontab -l > crontab.backup` beforehand.
+
+The write itself goes through the helper `midea_cron.py`, a stdlib-only Python
+script shipped next to `install.sh`. The installer reads the crontab through it and
+hands the finished new content to `crontab` as one complete file argument
+(`crontab <file>`) rather than piping into `crontab -`, so `crontab` never sees a
+partial or empty stream. Reading is classified: a known "no crontab" signature from
+`crontab -l` counts as empty, while every other read error stops the write with
+`cron_read_failed` and writes nothing — a failure to read is never mistaken for an
+empty crontab. The installer reads the crontab twice while planning, and the helper
+reads it twice more under a kernel lock (`flock`); if two consecutive reads
+disagree (`cron_read_unstable`), nothing is written. The helper then compares its
+read against the content the installer planned with; if the crontab changed in
+between (`cron_write_changed`), nothing is written either. Before every install
+attempt it writes an atomic backup of the previous content — even an empty one —
+to `~/.cache/midea-ieco/crontab.bak` (or `$XDG_CACHE_HOME/midea-ieco/crontab.bak`
+when `XDG_CACHE_HOME` holds an absolute path), mode `0600` inside a `0700`
+directory; restore it with
+`crontab <path>`. After installing, the helper reads the crontab back and warns
+with `cron_verify_failed`, naming the backup path and the restore command, if an
+expected line is missing — it does **not** restore automatically, so edits made in
+the meantime are not overwritten on a guess. The same kernel lock keeps two of our
+own writers apart: a concurrent run stops with `cron_lock_busy` without waiting or
+writing. If `midea_cron.py` is missing, the installer warns and writes nothing.
+
+The guarantee has one caveat on BusyBox/Alpine: `crontab` there does not validate
+the file itself. What the helper guarantees in that case is the structure of the
+appended lines (checked before writing) and that the existing content is preserved
+byte for byte; broken existing lines stay undetected as before. Debian, cronie and
+macOS `crontab` validate the file before replacing the crontab.
 
 - **"at least one job is not active"** — your crontab carries the
   `# midea-ieco-managed` marker, so the installer counts it as already set up and
@@ -323,11 +350,12 @@ beforehand.
 - **"reading the current crontab returned different results twice in a row"** — this
   appears only if you answer *yes* to the cron question, which the plain re-run
   described above never gets to ask: it stops before that point. You will see this
-  one during first-time setup, or with `--reconfigure`. `crontab -l` reports "there
-  is no crontab" and "I could not read it" in exactly the same way, and mistaking the
-  second for the first would mean replacing your crontab with our four lines. The
-  installer therefore reads it twice and, if the two results disagree, writes nothing
-  and asks you to add the lines by hand.
+  one during first-time setup, or with `--reconfigure`. A known "no crontab"
+  signature means the crontab is empty; every other read failure stops the write
+  with `cron_read_failed` instead of being taken for an empty crontab. Because
+  crontab reads can also differ transiently, both the installer and the helper read
+  the crontab twice: if two consecutive reads disagree, nothing is written and the
+  installer asks you to add the lines by hand.
 - **"your existing cron jobs do not set `MIDEA_IECO_LANG`"** — the jobs predate the
   language pass-through and log in English, because cron runs without a locale. The
   corrected lines are printed; whether to adopt them is your call.
@@ -614,6 +642,7 @@ The app does not provide conditional logic such as "enable iECO only if the unit
 | `midea_conn.py` | Releases a device's LAN connection. `msmart-ng` offers no public way to do this, so the one place that reaches into its internals is isolated here |
 | `midea_apply.py` | Sends only the iECO property to a unit that is already running, so power, mode and temperature cannot be overwritten |
 | `midea_devices.py` | Stdlib-only helper for `install.sh`: merges `devices.json` with its backup without losing token/key values, and writes it atomically |
+| `midea_cron.py` | Stdlib-only helper for `install.sh`: writes the crontab transactionally — classified read, kernel lock, atomic backup at `0600` in `0700`, install by file via `crontab <file>`, readback check |
 | `devices.example.json` | Template for `devices.json` — copy it, then fill in your devices |
 | `devices.json` | Your local device config (name, IP, port, ID, token, key). Generated locally, **git-ignored** |
 | `refresh_state.json` | When a full token refresh was last started and last succeeded. Written by every `--all` run that reaches the device loop (a run that aborts first — no devices, unreadable config — leaves it untouched), read on every `--all` run and acted on by `--only-if-due`. Timestamps only, no secrets — but `chmod 600` like its neighbour. Generated locally, **git-ignored** |

@@ -50,6 +50,27 @@ Contents:
   which is skipped when the library is not installed.
 - `test_devices.py` — unit tests for `midea_devices.py` (the non-losing merge of
   `devices.json` with its backup, and the atomic 0600 write).
+- `test_cron.py` — unit and CLI tests for `midea_cron.py`, the transactional
+  crontab helper. `read` is pinned on the classification and the raw bytes (rc 0
+  content, rc 0 empty as a valid empty crontab, the known Vixie/Debian/cronie/Apple
+  "no crontab" signatures with rc 1 and rc 2, the BusyBox/ENOENT wordings, and
+  fail-closed exit 10 for every other error including empty stderr), plus
+  `LC_ALL=C`. `append` covers the transaction: empty and existing content
+  (including a readback with prepended header comment lines), lock contention,
+  two consecutive reads that disagree, a CAS mismatch against the stdin snapshot,
+  the line guards (newline, CR, NUL in-process, missing marker, no line at all),
+  the atomic backup at `0600` inside a `0700` cache directory (and exit 13 on a
+  backup failure), installation via `crontab <file>` (never `-`), rejection with
+  exit 14, readback verification with exit 15 and its backup-path/restore detail
+  (no automatic restore), stale-temp cleanup, cache-path resolution via
+  `XDG_CACHE_HOME`/`HOME`, symlink/owner checks, and stdin being read before the
+  lock is acquired. Every test runs in its own sandbox with isolated
+  `HOME`/`XDG_CACHE_HOME`/`TMPDIR` and a fake `crontab` in `PATH`; a module guard
+  fails the run if the real `~/.cache/midea-ieco` is touched. The tests are
+  mutation-checked: a battery of deliberate breaks (accepting any rc on read,
+  dropping the lock, the two consecutive reads, the CAS comparison, the backup or
+  its mode, the readback check, the line guards, the stale-temp cleanup, and
+  adding an automatic restore) was confirmed to turn the suite red.
 - `test_conn.py` — unit tests for `midea_conn.py`, the one place that reaches
   into `msmart-ng`'s internals to release a connection. Three layers, because no
   single one of them would have caught the defect it replaced: a loopback server
@@ -85,14 +106,26 @@ Contents:
   language notice must offer the catch-up line rather than the weekly one for
   correction, and the inactive-job notice must still report a deleted weekly line
   even when a catch-up line is present. It further asserts *how many* managed lines
-  reach `crontab -` — four, and exactly one weekly and one `@reboot` among them.
-  That count is the assertion that was missing before: the fourth line was added
-  and the whole suite stayed green without a single assertion seeing it.
+  reach the installed crontab through the file handover `crontab <file>` — four,
+  and exactly one weekly and one `@reboot` among them. That count is the assertion
+  that was missing before: the fourth line was added and the whole suite stayed
+  green without a single assertion seeing it.
   It also runs the **real installer end-to-end** in a fully stubbed sandbox —
   `--update`, and onboarding with and without discovered devices, with an empty
   crontab and with foreign jobs already in it — and asserts what actually reaches
-  `crontab -`, including that existing entries survive byte-identically. Unmarked
-  existing lines are covered as well: unit fixtures pin the keep/add planning for
+  the installed crontab via `crontab <file>` (the stub rejects `crontab -` with
+  exit 99, so every run also proves the pipe path is gone), including that existing
+  entries survive byte-identically. The transactional write path has its own
+  end-to-end section: a persistent read error (`permission denied`), a missing
+  helper (`midea_cron.py` removed → `cron_helper_missing`, no crontab call at
+  all), a CAS mismatch, an install rejection carrying the captured crontab stderr,
+  a partial readback (backup path, mode `600`, no automatic restore), and a happy
+  path checking the backup under `$ONB_HOME/.cache/midea-ieco/crontab.bak`, its
+  `0600` mode and the `0700` cache directory (and that no cache file lands outside
+  `$ONB_HOME`). The `cron_write_error_warn` exit-code mapping (10–16 and the
+  generic fallback), the new catalogue keys (presence, orphans, placeholder
+  equality) and the wobbling-`crontab -l` run are covered as well. Unmarked
+  existing lines are covered too: unit fixtures pin the keep/add planning for
   unmarked iECO, weekly and `@reboot` lines (script names, the `.sh` wrapper, the
   bin wrappers, assignment and comment lines, quote-split names), mirror fixtures
   pin the inactive-job notice, and end-to-end runs onboard with an unmarked iECO
@@ -117,6 +150,17 @@ Contents:
   | onboarding | probe answers, real interpreter otherwise | yes | yes | loud failure | loud failure |
   | `--update` | yes | yes | — | functional shim, exits 0 | loud failure |
   | temp-leak | yes | — | — | silent `exit 0` | silent `exit 1` |
+
+  The onboarding sandbox copies `midea_cron.py` next to `midea_devices.py`, so the
+  write branch exercises the real helper. The file header unsets `XDG_CACHE_HOME`,
+  and `run_onboarding` points it at `$ONB_HOME/.cache`, keeping lock, backup and
+  temp files inside `$WORK` regardless of the host environment. Its default
+  `crontab` stub answers `-l` by reading the sandbox crontab (an empty one yields
+  the `no crontab for tester` signature with exit 1, which the classifier accepts
+  as empty), rejects `-` with exit 99 and installs a `<file>` argument by copying
+  it into `$CRON_FILE` while logging the write. The wobbling stub keeps its
+  stateful `-l` (first call the content, afterwards `etwas anderes`) and adds only
+  the same `-`/`<file>` branches.
 
   A green run does *invoke* those stubs — measured with instrumented stubs: nine
   calls in total (8 × `git`, 1 × `curl`, 0 × `unzip`). What holds is not that there

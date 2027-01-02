@@ -6,6 +6,29 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+- **The installer writes the crontab transactionally through the helper
+  `midea_cron.py` instead of piping into `crontab -`.** The stdlib-only helper
+  owns the whole read-modify-write sequence: classified reading, a kernel lock
+  (`flock`, `cron_lock_busy` for a concurrent writer of our own), two consecutive
+  reads plus a CAS comparison against the snapshot the installer planned with
+  (`cron_write_changed` if the crontab changed in between), structure checks on
+  the candidate, an atomic backup, the install by file and the readback check.
+- **Read errors are no longer mistaken for an empty crontab.** Only a known
+  "no crontab" signature (Vixie/Debian/cronie/Apple, systemd-cron, the
+  BusyBox/ENOENT wording) counts as empty; every other `crontab -l` failure
+  stops fail-closed with `cron_read_failed` and writes nothing.
+- **Every write is preceded by an atomic backup.** The previous content — even an
+  empty one — is written to `<cache>/midea-ieco/crontab.bak` (`$XDG_CACHE_HOME`,
+  else `~/.cache`) with mode `0600` inside a `0700` directory; restore it with
+  `crontab <path>`.
+- **The new content is handed to `crontab <file>` as one complete, checked file
+  (never `crontab -`), and the result is verified.** If an expected line is
+  missing in the readback, the installer warns with `cron_verify_failed`, the
+  backup path and the restore command — no automatic restore. On BusyBox/Alpine
+  `crontab` does not validate the file; the structure of the appended lines and
+  the preservation of the existing content are guaranteed there.
+
 ### Fixed
 - **The installer no longer adds duplicate cron jobs for unmarked existing
   lines.** The write branch decided on the `# midea-ieco-managed` marker alone,

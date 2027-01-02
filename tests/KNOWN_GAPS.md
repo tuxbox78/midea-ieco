@@ -471,7 +471,7 @@ fix:
 in `tests/test_install.sh` drive the real installer with an unmarked old README
 iECO line, an unmarked weekly line, an unmarked catch-up line, an unmarked iECO and
 weekly combination, and the re-run branch with its counter-check; the installer
-suite runs 402 assertions. Unit fixtures pin the keep/add matrix (script names,
+suite runs 460 assertions. Unit fixtures pin the keep/add matrix (script names,
 `.sh` wrapper, bin wrappers, catch-up, assignment and comment lines, quote- and
 backslash-split names) and mirror fixtures pin the inactive-job notice.
 
@@ -485,8 +485,29 @@ backslash-split names) and mirror fixtures pin the inactive-job notice.
   harmless (same effect);
 - the language notice remains marker-only — an unmarked line without
   `MIDEA_IECO_LANG` still gets no hint;
-- there is no writer lock for concurrent crontab changes (the double read against
-  transient read errors stays);
+- the gap between the CAS comparison and `crontab <file>` is a microsecond
+  window: a concurrent `crontab -e` of the user can still be overwritten
+  (`crontab` offers no lock API or revision). The lock protects only our own
+  writers;
+- `flock` is advisory and can be restricted on NFS (a `$HOME` on NFS is
+  possible); the local normal case is unaffected;
+- BusyBox/Alpine `crontab` does not validate the file: guaranteed are only the
+  structure of our appended lines and the byte-exact preservation of the
+  existing content, so broken foreign lines stay undetected as before;
+- cronie/openSUSE can prepend header comment lines on install (existing
+  behaviour, not made worse); the readback check tolerates them but they
+  accumulate;
+- `crontab.bak` is a single copy replaced on every write attempt (not
+  versioned) and can contain foreign secrets; it stays `0600` inside a `0700`
+  directory and is never stored in the repo or install directory;
+- an unknown "no crontab" wording fails closed with `cron_read_failed` instead
+  of being taken as an empty crontab — a manual hint rather than a data loss;
+- the read-only notice path in the re-run branch (`install.sh`, raw
+  `crontab -l 2>/dev/null || true`) remains unclassified: a read error there
+  only means silence, never an action;
+- `SIGKILL` can leave at most one `0600` temp file (`cron.*.tmp`) in the `0700`
+  cache directory, which the next run removes under the lock; the crontab stays
+  unchanged and the kernel releases the lock;
 - the `@reboot` catch-up line remains no replacement for the weekly run;
 - a line beyond the 65536-character length guard is still not scanned (see gap 10).
 
