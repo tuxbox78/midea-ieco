@@ -860,6 +860,10 @@ class AppendTests(CronTestCase):
                 cwd=self.sandbox,
             )
             proc.stdin.close()
+            # Python 3.11/3.12 flushen in communicate() ein geschlossenes
+            # stdin und werfen ValueError ("flush of closed file"); 3.13+
+            # faengt das ab. None verhindert den Zugriff auf allen Versionen.
+            proc.stdin = None
             writer.communicate(timeout=30)
             out, err = proc.communicate(timeout=30)
             with open(status, encoding="utf-8") as f:
