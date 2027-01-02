@@ -339,6 +339,20 @@ Verzeichnisse ueber Umgebungsvariablen ueberschreibbar:
                            de='Deine Crontab enthaelt midea-ieco-Zeilen, aber mindestens ein Job ist nicht aktiv (entfernt oder auskommentiert) und laeuft daher nie. Deine Crontab bleibt unangetastet - zum Wiederherstellen ergaenze:' ;;
         cron_no_crontab)   en="No 'crontab' command found. Cron jobs must be set up manually."
                            de="Kein 'crontab'-Kommando gefunden. Cron-Jobs muessen manuell eingerichtet werden." ;;
+        cron_read_failed)  en='Reading the current crontab failed (%s). Nothing has been written; please add the lines above by hand.'
+                           de='Das Lesen der aktuellen Crontab schlug fehl (%s). Es wurde nichts geschrieben; bitte ergaenze die Zeilen oben von Hand.' ;;
+        cron_write_changed) en='The crontab changed while the installer was preparing the new jobs. Nothing has been written; please add the lines above by hand.'
+                            de='Die Crontab hat sich geaendert, waehrend der Installer die neuen Jobs vorbereitete. Es wurde nichts geschrieben; bitte ergaenze die Zeilen oben von Hand.' ;;
+        cron_write_guard_failed) en='Refusing to write the crontab (%s). Nothing has been written; please add the lines above by hand.'
+                                 de='Die Crontab wird nicht geschrieben (%s). Es wurde nichts geschrieben; bitte ergaenze die Zeilen oben von Hand.' ;;
+        cron_write_failed) en='Writing the crontab failed (%s). Please add the lines above by hand.'
+                           de='Das Schreiben der Crontab schlug fehl (%s). Bitte ergaenze die Zeilen oben von Hand.' ;;
+        cron_verify_failed) en='The installed crontab does not contain all expected lines (%s). No automatic restore was done.'
+                            de='Die installierte Crontab enthaelt nicht alle erwarteten Zeilen (%s). Es wurde kein automatischer Restore durchgefuehrt.' ;;
+        cron_lock_busy)    en='Another crontab writer is currently active. Nothing has been written; please add the lines above by hand, or re-run the installer once it has finished.'
+                           de='Ein anderer Crontab-Schreiber ist gerade aktiv. Es wurde nichts geschrieben; bitte ergaenze die Zeilen oben von Hand oder fuehre den Installer erneut aus, wenn er fertig ist.' ;;
+        cron_helper_missing) en='Internal helper midea_cron.py is missing - the cron jobs were not written. Nothing has been written; please add the lines above by hand, or re-run the installer/update to restore it.'
+                             de='Interner Helfer midea_cron.py fehlt - die Cron-Jobs wurden nicht eingetragen. Es wurde nichts geschrieben; bitte ergaenze die Zeilen oben von Hand oder fuehre Installer/Update erneut aus, um ihn wiederherzustellen.' ;;
         banner_install_done) en='Installation complete!';  de='Installation abgeschlossen!' ;;
         final_summary) en="  Directory:          %s
   Wrapper command:    midea-ieco <device-name>   (if %s is in PATH)
@@ -1106,6 +1120,30 @@ print_cron_missing_hint() {   # $1 = bestehende Crontab
     warn "$(t cron_job_inactive)"
     if [[ "$CRON_MISSING_IECO" -eq 1 ]]; then echo "$CRON_LINE_IECO"; fi
     if [[ "$CRON_MISSING_REFRESH" -eq 1 ]]; then echo "$CRON_LINE_REFRESH"; fi
+}
+
+# Uebersetzt die Exit-Codes von 'midea_cron.py append' in die passenden
+# Warnmeldungen (Vertrag in midea_cron.py / Plan §3 Exit-Code-Tabelle).
+# $1 = Exit-Code, $2 = Diagnose aus Helper-stdout (bei leerem Detail z.B. wenn
+# der Helfer gar nicht startete: 'exit code N'). Jeder Fall ruft einen LITERALEN
+# Katalogschluessel - so sieht der Katalog-Waisen-Test jeden Schluessel, und ein
+# Tippfehler faellt sofort auf. Gibt immer 0 zurueck: der Schreibzweig ruft die
+# Funktion nur bei rc != 0 auf und darf unter 'set -e' nicht an einer Warnung
+# scheitern.
+cron_write_error_warn() {
+    local rc="$1" detail="${2:-}"
+    local msg="${detail:-exit code $rc}"
+    case "$rc" in
+        10) warn "$(t cron_read_failed "$msg")" ;;
+        11) warn "$(t cron_read_unstable)" ;;
+        12) warn "$(t cron_write_changed)" ;;
+        13) warn "$(t cron_write_guard_failed "$msg")" ;;
+        14) warn "$(t cron_write_failed "$msg")" ;;
+        15) warn "$(t cron_verify_failed "$msg")" ;;
+        16) warn "$(t cron_lock_busy)" ;;
+        *)  warn "$(t cron_write_failed "$msg")" ;;
+    esac
+    return 0
 }
 
 # Prueft einen Geraetenamen. Rueckgabe 0 = gueltig; sonst 1 mit einem
@@ -2014,74 +2052,108 @@ echo ""
 if command -v crontab &>/dev/null; then
     read -r -p "$(t prompt_cron_add)" DO_CRON
     if [[ "$DO_CRON" =~ ^[jJyY]$ ]]; then
-        EXISTING_CRON=$(crontab -l 2>/dev/null || true)
-        # Zweite Lesung als Absicherung. 'crontab -l' liefert fuer "es gibt
-        # keine Crontab" und fuer einen transienten Fehler denselben Exit-Code,
-        # die beiden Faelle sind also nicht unterscheidbar - der zweite ist der
-        # gefaehrliche: der Schreibblock unten haenge unsere Zeilen an einen
-        # faelschlich LEEREN Bestand an und ERSETZTE damit die Crontab des
-        # Nutzers, mit Erfolgsmeldung. Unterscheiden muss man die Faelle dafuer
-        # gar nicht; es genuegt, zweimal zu lesen und bei Abweichung nichts zu
-        # tun. Die vier Zeilen stehen oben bereits zum Uebernehmen.
-        EXISTING_CRON_CHECK=$(crontab -l 2>/dev/null || true)
-        if [[ "$EXISTING_CRON" != "$EXISTING_CRON_CHECK" ]]; then
-            warn "$(t cron_read_unstable)"
-        # Here-String statt Pipe: 'echo ... | grep -q' meldet unter 'pipefail'
-        # "nicht gefunden", sobald grep nach dem ersten Treffer endet und echo
-        # SIGPIPE bekommt - die Cron-Zeilen wuerden doppelt angehaengt.
-        elif grep -qF "$CRON_MARKER" <<< "$EXISTING_CRON"; then
-            warn "$(t cron_already)"
-            # Bestehende verwaltete Zeilen werden BEWUSST nicht umgeschrieben -
-            # die Crontab gehoert dem Nutzer, und '--update' sagt ausdruecklich
-            # zu, sie nicht anzufassen. Fehlt dort aber die Sprachvariable
-            # (Installationen vor deren Einfuehrung), laufen die Cron-Jobs ohne
-            # Locale und damit auf Englisch. Darauf wird hingewiesen, samt der
-            # fertigen Zeile zum Uebernehmen - entscheiden soll der Nutzer.
-            print_cron_lang_hint "$EXISTING_CRON"
-            print_cron_missing_hint "$EXISTING_CRON"
+        # Ohne Helfer wird weder gelesen noch geschrieben: die vier Zeilen
+        # stehen oben bereits zum Uebernehmen.
+        if [[ -f midea_cron.py ]]; then
+            # Klassifiziertes Lesen ueber den Helfer. Anders als rohes
+            # Lesen unterscheidet er "es gibt keine Crontab" (bekannte
+            # Stderr-Signatur, rc != 0) von einem LESEFEHLER; der zweite ist der
+            # gefaehrliche: frueher galt er als leer und der Schreibblock haette
+            # unsere Zeilen an einen faelschlich LEEREN Bestand angehaengt und
+            # damit die Crontab des Nutzers ERSETZT, mit Erfolgsmeldung. Bei
+            # einem Lesefehler bricht der Helfer mit einer Diagnose ab (rc 10).
+            # Zwei Lesungen als Absicherung gegen einen wechselnden Bestand:
+            # bei Abweichung wird nichts geschrieben. Die vier Zeilen stehen
+            # oben bereits zum Uebernehmen.
+            _cron_rc=0
+            EXISTING_CRON=$(python3 midea_cron.py read) || _cron_rc=$?
+            if [ "$_cron_rc" -ne 0 ]; then
+                warn "$(t cron_read_failed "${EXISTING_CRON:-exit code $_cron_rc}")"
+            else
+                _cron_rc=0
+                EXISTING_CRON_CHECK=$(python3 midea_cron.py read) || _cron_rc=$?
+                if [ "$_cron_rc" -ne 0 ]; then
+                    warn "$(t cron_read_failed "${EXISTING_CRON_CHECK:-exit code $_cron_rc}")"
+                elif [[ "$EXISTING_CRON" != "$EXISTING_CRON_CHECK" ]]; then
+                    warn "$(t cron_read_unstable)"
+                # Here-String statt Pipe: 'echo ... | grep -q' meldet unter 'pipefail'
+                # "nicht gefunden", sobald grep nach dem ersten Treffer endet und echo
+                # SIGPIPE bekommt - die Cron-Zeilen wuerden doppelt angehaengt.
+                elif grep -qF "$CRON_MARKER" <<< "$EXISTING_CRON"; then
+                    warn "$(t cron_already)"
+                    # Bestehende verwaltete Zeilen werden BEWUSST nicht umgeschrieben -
+                    # die Crontab gehoert dem Nutzer, und '--update' sagt ausdruecklich
+                    # zu, sie nicht anzufassen. Fehlt dort aber die Sprachvariable
+                    # (Installationen vor deren Einfuehrung), laufen die Cron-Jobs ohne
+                    # Locale und damit auf Englisch. Darauf wird hingewiesen, samt der
+                    # fertigen Zeile zum Uebernehmen - entscheiden soll der Nutzer.
+                    print_cron_lang_hint "$EXISTING_CRON"
+                    print_cron_missing_hint "$EXISTING_CRON"
+                else
+                    # Keine verwaltete Zeile im Bestand - aber vielleicht eine
+                    # UNMARKIERTE, die einen Job schon uebernimmt. Der Planer prueft
+                    # dieselbe Erkennung wie der Inaktiv-Hinweis und meldet je Werkzeug,
+                    # ob eine aktive Zeile den Job uebernimmt (KEEP) oder die Zeile
+                    # fehlt (ADD). Uebersprungene Jobs werden benannt, statt still eine
+                    # zweite Zeile anzulegen: ein doppelter Job laeuft alle 20 Minuten
+                    # gegen Anlagen, die nur eine Verbindung vertragen - die Crontab
+                    # des Nutzers bleibt dabei unangetastet (append-only).
+                    cron_plan_appends "$EXISTING_CRON"
+                    _kept=""
+                    if [ "$CRON_KEEP_IECO" -eq 1 ]; then
+                        _kept="$(t cron_tool_ieco)"
+                    fi
+                    if [ "$CRON_KEEP_REFRESH" -eq 1 ]; then
+                        if [ -n "$_kept" ]; then
+                            _kept="$_kept, $(t cron_tool_refresh)"
+                        else
+                            _kept="$(t cron_tool_refresh)"
+                        fi
+                    fi
+                    if [ "$CRON_KEEP_REBOOT" -eq 1 ]; then
+                        if [ -n "$_kept" ]; then
+                            _kept="$_kept, $(t cron_tool_reboot)"
+                        else
+                            _kept="$(t cron_tool_reboot)"
+                        fi
+                    fi
+                    if [ -n "$_kept" ]; then
+                        warn "$(t cron_kept_unmarked "$_kept")"
+                    fi
+                    # Anzuhangende Zeilen in fester Reihenfolge: iECO, Refresh,
+                    # Nachholer, Logrotate IMMER zuletzt (sie traegt keinen
+                    # Werkzeugnamen und ist wirkungsgleich, auch wenn eine
+                    # unmarkierte sie schon hat). Das Logrotate-Argument macht
+                    # _cron_args nie leer - unter bash 3.2 bricht "${arr[@]}"
+                    # auf einem leeren Array unter 'set -u' ab.
+                    _cron_args=()
+                    if [ "$CRON_ADD_IECO" -eq 1 ]; then
+                        _cron_args+=(--line "$CRON_LINE_IECO")
+                    fi
+                    if [ "$CRON_ADD_REFRESH" -eq 1 ]; then
+                        _cron_args+=(--line "$CRON_LINE_REFRESH")
+                    fi
+                    if [ "$CRON_ADD_REBOOT" -eq 1 ]; then
+                        _cron_args+=(--line "$CRON_LINE_REBOOT")
+                    fi
+                    _cron_args+=(--line "$CRON_LINE_LOGROTATE")
+                    # Schreiben transaktional ueber den Helfer, nie per Pipe an
+                    # stdin von crontab: er bekommt den geplanten Bestand als
+                    # Snapshot auf stdin und kapselt Lock, Doppel-Lesung, CAS,
+                    # Strukturpruefung, Backup, Datei-Installation und Readback.
+                    # stdout traegt nur bei Fehlschlag eine Diagnosezeile; die
+                    # Meldung waehlt cron_write_error_warn nach dem Exit-Code.
+                    _cron_rc=0
+                    _cron_detail=$(printf '%s' "$EXISTING_CRON" | python3 midea_cron.py append --marker "$CRON_MARKER" "${_cron_args[@]}") || _cron_rc=$?
+                    if [ "$_cron_rc" -eq 0 ]; then
+                        ok "$(t cron_added "$(whoami)")"
+                    else
+                        cron_write_error_warn "$_cron_rc" "$_cron_detail"
+                    fi
+                fi
+            fi
         else
-            # Keine verwaltete Zeile im Bestand - aber vielleicht eine
-            # UNMARKIERTE, die einen Job schon uebernimmt. Der Planer prueft
-            # dieselbe Erkennung wie der Inaktiv-Hinweis und meldet je Werkzeug,
-            # ob eine aktive Zeile den Job uebernimmt (KEEP) oder die Zeile
-            # fehlt (ADD). Uebersprungene Jobs werden benannt, statt still eine
-            # zweite Zeile anzulegen: ein doppelter Job laeuft alle 20 Minuten
-            # gegen Anlagen, die nur eine Verbindung vertragen - die Crontab
-            # des Nutzers bleibt dabei unangetastet (append-only).
-            cron_plan_appends "$EXISTING_CRON"
-            _kept=""
-            if [ "$CRON_KEEP_IECO" -eq 1 ]; then
-                _kept="$(t cron_tool_ieco)"
-            fi
-            if [ "$CRON_KEEP_REFRESH" -eq 1 ]; then
-                if [ -n "$_kept" ]; then
-                    _kept="$_kept, $(t cron_tool_refresh)"
-                else
-                    _kept="$(t cron_tool_refresh)"
-                fi
-            fi
-            if [ "$CRON_KEEP_REBOOT" -eq 1 ]; then
-                if [ -n "$_kept" ]; then
-                    _kept="$_kept, $(t cron_tool_reboot)"
-                else
-                    _kept="$(t cron_tool_reboot)"
-                fi
-            fi
-            if [ -n "$_kept" ]; then
-                warn "$(t cron_kept_unmarked "$_kept")"
-            fi
-            # Anhaengen per if-Block, kein '[[ ]] && echo': unter 'set -e'/
-            # 'pipefail' wuerde der letzte falsche Test die Pipeline und damit
-            # den Schreibvorgang abbrechen. Die Logrotate-Zeile wird immer
-            # angehaengt - sie traegt keinen Werkzeugnamen und ist wirkungsgleich,
-            # auch wenn eine unmarkierte sie schon hat.
-            { echo "$EXISTING_CRON"
-              if [ "$CRON_ADD_IECO" -eq 1 ]; then echo "$CRON_LINE_IECO"; fi
-              if [ "$CRON_ADD_REFRESH" -eq 1 ]; then echo "$CRON_LINE_REFRESH"; fi
-              if [ "$CRON_ADD_REBOOT" -eq 1 ]; then echo "$CRON_LINE_REBOOT"; fi
-              echo "$CRON_LINE_LOGROTATE"
-            } | crontab -
-            ok "$(t cron_added "$(whoami)")"
+            warn "$(t cron_helper_missing)"
         fi
     fi
 else

@@ -36,6 +36,10 @@ set -uo pipefail
 unset MIDEA_IECO_RESOLVED_DIR MIDEA_IECO_UPDATE_PHASE MIDEA_IECO_DIR \
       MIDEA_IECO_BIN_DIR MIDEA_IECO_UPDATE_TMP MIDEA_IECO_PREV_REF \
       MIDEA_IECO_LANG
+# XDG_CACHE_HOME aus der Host-Umgebung wuerde den Cron-Helfer (midea_cron.py)
+# Lock, Backup und Tempdateien ausserhalb der Sandbox ablegen lassen. Es wird
+# hier neutralisiert und in run_onboarding auf "$ONB_HOME/.cache" umgelenkt.
+unset XDG_CACHE_HOME
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 INSTALL="$REPO/install.sh"
@@ -927,6 +931,9 @@ setup_onboarding_sandbox() {   # $1 = Name, $2 = Discovery-Ausgabe, $3 = Crontab
     # midea_devices.py ECHT mitgeben (nicht leer stubben): install.sh importiert es
     # beim Backup und beim devices.json-Rewrite - der Merge muss real laufen.
     cp "$REPO/midea_devices.py" "$ONB/midea_devices.py"
+    # midea_cron.py ECHT mitgeben: der Cron-Schreibzweig ruft den Helfer mit dem
+    # echten Python auf (der python3-Stub reicht Nicht-'-'-Aufrufe per exec durch).
+    cp "$REPO/midea_cron.py" "$ONB/midea_cron.py"
     : > "$ONB/midea_ieco_ensure.py"
     : > "$ONB/midea_refresh_tokens.py"
     printf 'msmart-ng==1\n' > "$ONB/requirements.txt"
@@ -976,14 +983,27 @@ EOF
 #!/usr/bin/env bash
 case "$*" in *"show"*) echo "Version: 9.9.9" ;; *) exit 0 ;; esac
 EOF
-    # crontab-Stub: '-l' liest die Sandbox-Crontab, '-' schreibt sie und
-    # protokolliert JEDEN Schreibvorgang (fuer den Idempotenz-Nachweis).
+    # crontab-Stub: '-l' liest klassifiziert (leere/fehlende Sandbox-Crontab ->
+    # Stderr 'no crontab for ...' + Exit 1, die vom Helfer erkannte Signatur),
+    # '-' wird als Pipe-Schreibziel hart abgelehnt (der Installer darf nie so
+    # schreiben), und '<Datei>' installiert die fertige Kandidatendatei. Jeder
+    # Schreibvorgang wird protokolliert (fuer den Idempotenz-Nachweis).
     cat > "$ONB_STUB/crontab" <<EOF
 #!/usr/bin/env bash
 case "\${1:-}" in
-  -l) [ -s "$CRON_FILE" ] || exit 1; cat "$CRON_FILE" ;;
-  -)  cat > "$CRON_FILE"; printf 'x' >> "$CRON_WRITES" ;;
-  *)  exit 0 ;;
+  -l) if [ ! -s "$CRON_FILE" ]; then
+          echo "no crontab for tester" >&2
+          exit 1
+      fi
+      cat "$CRON_FILE" ;;
+  -)  echo "FORBIDDEN: crontab - (pipe write) is not allowed" >&2
+      exit 99 ;;
+  *)  if [ "\$#" -ne 1 ] || [ ! -f "\$1" ]; then
+          echo "crontab stub: expected exactly one existing regular file" >&2
+          exit 99
+      fi
+      cp "\$1" "$CRON_FILE" || exit 99
+      printf 'x' >> "$CRON_WRITES" ;;
 esac
 EOF
     # Netzwerkbefehle hart scheitern lassen. Erreichbar sind sie im Onboarding
@@ -1005,6 +1025,7 @@ run_onboarding() {   # $@ = zusaetzliche install.sh-Argumente
     ONB_RC=0
     printf '%s\n' "${ONB_INPUT[@]}" \
         | ( PATH="$ONB_STUB:$PATH" HOME="$ONB_HOME" \
+            XDG_CACHE_HOME="$ONB_HOME/.cache" \
             MIDEA_IECO_BIN_DIR="$ONB_BIN" MIDEA_IECO_LANG=de \
             bash "$ONB/install.sh" "$@" ) > "$ONB_OUT" 2>&1 || ONB_RC=$?
 }
@@ -1043,6 +1064,17 @@ rc=0; case "$KEPT_MSG_TEMPLATE" in *"$KEPT_PROBE_SENTINEL"*) : ;; *) rc=1 ;; esa
 assert "$rc" "Katalogtext 'cron_kept_unmarked' enthaelt den %s-Platzhalter"
 rc=0; [ -n "$KEPT_ANCHOR" ] || rc=1
 assert "$rc" "abgeleiteter 'cron_kept_unmarked'-Anker ist nicht leer"
+
+# Leitet fuer einen Katalogtext mit %s-Platzhalter den Anker ab (den Teil VOR
+# dem Platzhalter) - er kommt in jeder gefuellten Meldung vor, unabhaengig von
+# Sprache und Detail. Wie bei KEPT_ANCHOR ist ein leerer Anker wertlos
+# ('grep -F ""' passt auf jede Zeile), deshalb pruefen die Aufrufer ihn gegen
+# leer.
+catalog_anchor() {  # $1 = Katalogschluessel, $2 = Sentinel fuer das %s
+    local tmpl
+    tmpl="$(t "$1" "$2")"
+    printf '%s' "${tmpl%%"$2"*}"
+}
 
 setup_onboarding_sandbox onb ""
 run_onboarding
@@ -1505,8 +1537,14 @@ n_file="$WORK/onbwackel_lcount"
 case "\${1:-}" in
   -l) n=\$(cat "\$n_file" 2>/dev/null || echo 0); n=\$((n + 1)); echo "\$n" > "\$n_file"
       if [ "\$n" -eq 1 ]; then cat "$CRON_FILE"; else echo "etwas anderes"; fi ;;
-  -)  cat > "$CRON_FILE"; printf 'x' >> "$CRON_WRITES" ;;
-  *)  exit 0 ;;
+  -)  echo "FORBIDDEN: crontab - (pipe write) is not allowed" >&2
+      exit 99 ;;
+  *)  if [ "\$#" -ne 1 ] || [ ! -f "\$1" ]; then
+          echo "crontab stub: expected exactly one existing regular file" >&2
+          exit 99
+      fi
+      cp "\$1" "$CRON_FILE" || exit 99
+      printf 'x' >> "$CRON_WRITES" ;;
 esac
 EOF
 chmod +x "$ONB_STUB/crontab"
@@ -1760,6 +1798,238 @@ rc=0; grep -qF -- 'midea_ieco_ensure.py' "$ONB_OUT" && rc=1
 assert "$rc" "K5b: der Hinweis nennt NICHT die iECO-Zeile"
 rc=0; [ "$(wc -c < "$CRON_WRITES" | tr -d ' ')" -eq 0 ] || rc=1
 assert "$rc" "K5b: es wird NICHTS in die Crontab geschrieben"
+
+# ---------------------------------------------------------------------------
+echo "== Cron-Schreibmechanik: transaktionaler Helfer statt Pipe (Plan §7.2 Nr. 1-7) =="
+# ---------------------------------------------------------------------------
+# Der Schreibzweig liest klassifiziert ueber 'midea_cron.py read' (zweimal) und
+# schreibt transaktional ueber 'midea_cron.py append'. Die Meldungen werden ueber
+# aus dem Katalog abgeleitete Anker geprueft, nicht als hartkodierter Text.
+# Der Default-crontab-Stub lehnt '-' mit Exit 99 ab; jeder Lauf belegt damit
+# zugleich, dass nie per Pipe geschrieben wird.
+LANG_CHOICE=de
+SCHREIB_FOREIGN="0 5 * * * /usr/local/bin/backup.sh --full >> /var/log/backup.log 2>&1"
+READ_FAILED_ANCHOR="$(catalog_anchor cron_read_failed __DETAIL__)"
+WRITE_FAILED_ANCHOR="$(catalog_anchor cron_write_failed __DETAIL__)"
+VERIFY_FAILED_ANCHOR="$(catalog_anchor cron_verify_failed __DETAIL__)"
+CHANGED_WARN="$(t cron_write_changed)"
+HELPER_MISSING_WARN="$(t cron_helper_missing)"
+rc=0
+{ [ -n "$READ_FAILED_ANCHOR" ] && [ -n "$WRITE_FAILED_ANCHOR" ] \
+  && [ -n "$VERIFY_FAILED_ANCHOR" ]; } || rc=1
+assert "$rc" "Anker fuer cron_read_failed/cron_write_failed/cron_verify_failed sind nicht leer"
+
+# --- Stub-Guard: 'crontab -' ist als Pipe-Schreibziel hart verboten ----------
+setup_onboarding_sandbox onbdash ""
+dash_rc=0
+printf 'x\n' | bash "$ONB_STUB/crontab" - >/dev/null 2>&1 || dash_rc=$?
+rc=0; { [ "$dash_rc" -eq 99 ] && [ ! -s "$CRON_FILE" ] && [ ! -s "$CRON_WRITES" ]; } || rc=1
+assert "$rc" "Default-crontab-Stub lehnt '-' mit Exit 99 ab und schreibt nichts"
+
+# --- E2E Nr. 1: persistenter Lesefehler -> nichts wird geschrieben ----------
+setup_onboarding_sandbox onbreadfail "" "$SCHREIB_FOREIGN"
+SCHREIB_SUM_BEFORE="$(cksum < "$CRON_FILE")"
+cat > "$ONB_STUB/crontab" <<EOF
+#!/usr/bin/env bash
+case "\${1:-}" in
+  -l) echo "permission denied" >&2; exit 1 ;;
+  -)  echo "FORBIDDEN: crontab - (pipe write) is not allowed" >&2; exit 99 ;;
+  *)  if [ "\$#" -ne 1 ] || [ ! -f "\$1" ]; then exit 99; fi
+      cp "\$1" "$CRON_FILE" || exit 99
+      printf 'x' >> "$CRON_WRITES" ;;
+esac
+EOF
+chmod +x "$ONB_STUB/crontab"
+ONB_INPUT=("" "1" "Wohnzimmer" "192.168.0.5" "12345" "n" "j")
+run_onboarding
+rc=0; [ "$ONB_RC" -eq 0 ] || rc=1
+assert "$rc" "E2E1: persistenter Lesefehler bricht das Onboarding nicht ab (Exit $ONB_RC)"
+rc=0; grep -qF -- "$READ_FAILED_ANCHOR" "$ONB_OUT" || rc=1
+assert "$rc" "E2E1: cron_read_failed erscheint"
+rc=0; grep -qF -- "permission denied" "$ONB_OUT" || rc=1
+assert "$rc" "E2E1: Meldung enthaelt die Diagnose des Helfers (permission denied)"
+rc=0; [ "$(wc -c < "$CRON_WRITES" | tr -d ' ')" -eq 0 ] || rc=1
+assert "$rc" "E2E1: 0 Schreibvorgaenge"
+rc=0; [ "$(cksum < "$CRON_FILE")" = "$SCHREIB_SUM_BEFORE" ] || rc=1
+assert "$rc" "E2E1: fremde Crontab byte-identisch"
+
+# --- E2E Nr. 1b: Lesefehler ohne Diagnose -> Fallback 'exit code N' ----------
+setup_onboarding_sandbox onbreadempty "" "$SCHREIB_FOREIGN"
+SCHREIB_SUM_BEFORE="$(cksum < "$CRON_FILE")"
+cat > "$ONB/midea_cron.py" <<'PYEOF'
+import sys
+sys.exit(10)
+PYEOF
+ONB_INPUT=("" "1" "Wohnzimmer" "192.168.0.5" "12345" "n" "j")
+run_onboarding
+rc=0; [ "$ONB_RC" -eq 0 ] || rc=1
+assert "$rc" "E2E1b: leerer Helper-stdout bricht das Onboarding nicht ab (Exit $ONB_RC)"
+rc=0; grep -qF -- "$READ_FAILED_ANCHOR" "$ONB_OUT" || rc=1
+assert "$rc" "E2E1b: cron_read_failed erscheint"
+rc=0; grep -qF -- "exit code 10" "$ONB_OUT" || rc=1
+assert "$rc" "E2E1b: Fallback nennt 'exit code 10' bei leerem Detail"
+rc=0; [ "$(wc -c < "$CRON_WRITES" | tr -d ' ')" -eq 0 ] || rc=1
+assert "$rc" "E2E1b: 0 Schreibvorgaenge"
+rc=0; [ "$(cksum < "$CRON_FILE")" = "$SCHREIB_SUM_BEFORE" ] || rc=1
+assert "$rc" "E2E1b: fremde Crontab byte-identisch"
+
+# --- E2E Nr. 2: 'crontab <Datei>' abgelehnt -> cron_write_failed mit Stderr --
+setup_onboarding_sandbox onbwritefail "" "$SCHREIB_FOREIGN"
+SCHREIB_SUM_BEFORE="$(cksum < "$CRON_FILE")"
+cat > "$ONB_STUB/crontab" <<EOF
+#!/usr/bin/env bash
+case "\${1:-}" in
+  -l) if [ ! -s "$CRON_FILE" ]; then echo "no crontab for tester" >&2; exit 1; fi
+      cat "$CRON_FILE" ;;
+  -)  echo "FORBIDDEN: crontab - (pipe write) is not allowed" >&2; exit 99 ;;
+  *)  if [ "\$#" -ne 1 ] || [ ! -f "\$1" ]; then exit 99; fi
+      printf 'x' >> "$CRON_WRITES"
+      echo "errors in crontab file, can't install" >&2
+      exit 1 ;;
+esac
+EOF
+chmod +x "$ONB_STUB/crontab"
+ONB_INPUT=("" "1" "Wohnzimmer" "192.168.0.5" "12345" "n" "j")
+run_onboarding
+rc=0; [ "$ONB_RC" -eq 0 ] || rc=1
+assert "$rc" "E2E2: Installationsfehler bricht das Onboarding nicht ab (Exit $ONB_RC)"
+rc=0; grep -qF -- "$WRITE_FAILED_ANCHOR" "$ONB_OUT" || rc=1
+assert "$rc" "E2E2: cron_write_failed erscheint"
+rc=0; grep -qF -- "errors in crontab file, can't install" "$ONB_OUT" || rc=1
+assert "$rc" "E2E2: Meldung enthaelt crontab-Stderr"
+rc=0; [ "$(wc -c < "$CRON_WRITES" | tr -d ' ')" -eq 1 ] || rc=1
+assert "$rc" "E2E2: genau EIN Schreibversuch protokolliert"
+rc=0; [ "$(cksum < "$CRON_FILE")" = "$SCHREIB_SUM_BEFORE" ] || rc=1
+assert "$rc" "E2E2: bestehende Crontab unveraendert"
+
+# --- E2E Nr. 3: CAS-Abweichung -> cron_write_changed, 0 Schreibvorgaenge ------
+setup_onboarding_sandbox onbchanged "" "$SCHREIB_FOREIGN"
+SCHREIB_SUM_BEFORE="$(cksum < "$CRON_FILE")"
+cat > "$ONB_STUB/crontab" <<EOF
+#!/usr/bin/env bash
+n_file="$WORK/onbchanged_lcount"
+case "\${1:-}" in
+  -l) n=\$(cat "\$n_file" 2>/dev/null || echo 0); n=\$((n + 1)); echo "\$n" > "\$n_file"
+      if [ "\$n" -le 2 ]; then cat "$CRON_FILE"; else printf '%s\n' "0 5 * * * /usr/local/bin/neu.sh"; fi ;;
+  -)  echo "FORBIDDEN: crontab - (pipe write) is not allowed" >&2; exit 99 ;;
+  *)  if [ "\$#" -ne 1 ] || [ ! -f "\$1" ]; then exit 99; fi
+      cp "\$1" "$CRON_FILE" || exit 99
+      printf 'x' >> "$CRON_WRITES" ;;
+esac
+EOF
+chmod +x "$ONB_STUB/crontab"
+ONB_INPUT=("" "1" "Wohnzimmer" "192.168.0.5" "12345" "n" "j")
+run_onboarding
+rc=0; [ "$ONB_RC" -eq 0 ] || rc=1
+assert "$rc" "E2E3: CAS-Abweichung bricht das Onboarding nicht ab (Exit $ONB_RC)"
+rc=0; grep -qF -- "$CHANGED_WARN" "$ONB_OUT" || rc=1
+assert "$rc" "E2E3: cron_write_changed erscheint"
+rc=0; [ "$(wc -c < "$CRON_WRITES" | tr -d ' ')" -eq 0 ] || rc=1
+assert "$rc" "E2E3: 0 Schreibvorgaenge"
+rc=0; [ "$(cksum < "$CRON_FILE")" = "$SCHREIB_SUM_BEFORE" ] || rc=1
+assert "$rc" "E2E3: Crontab unveraendert"
+
+# --- E2E Nr. 5: Readback unvollstaendig -> cron_verify_failed, Backup 0600 ---
+setup_onboarding_sandbox onbverify "" "$SCHREIB_FOREIGN"
+cat > "$ONB_STUB/crontab" <<EOF
+#!/usr/bin/env bash
+case "\${1:-}" in
+  -l) if [ ! -s "$CRON_FILE" ]; then echo "no crontab for tester" >&2; exit 1; fi
+      cat "$CRON_FILE" ;;
+  -)  echo "FORBIDDEN: crontab - (pipe write) is not allowed" >&2; exit 99 ;;
+  *)  if [ "\$#" -ne 1 ] || [ ! -f "\$1" ]; then exit 99; fi
+      grep -vF -- "truncate -s 0" "\$1" > "$CRON_FILE"
+      printf 'x' >> "$CRON_WRITES" ;;
+esac
+EOF
+chmod +x "$ONB_STUB/crontab"
+ONB_INPUT=("" "1" "Wohnzimmer" "192.168.0.5" "12345" "n" "j")
+run_onboarding
+BACKUP="$ONB_HOME/.cache/midea-ieco/crontab.bak"
+rc=0; [ "$ONB_RC" -eq 0 ] || rc=1
+assert "$rc" "E2E5: Readback-Fehler bricht das Onboarding nicht ab (Exit $ONB_RC)"
+rc=0; grep -qF -- "$VERIFY_FAILED_ANCHOR" "$ONB_OUT" || rc=1
+assert "$rc" "E2E5: cron_verify_failed erscheint"
+rc=0; grep -qF -- "$BACKUP" "$ONB_OUT" || rc=1
+assert "$rc" "E2E5: Meldung nennt den Backup-Pfad"
+rc=0; { [ -f "$BACKUP" ] && [ "$(mode_of "$BACKUP")" = "600" ]; } || rc=1
+assert "$rc" "E2E5: Backup existiert mit Modus 600"
+rc=0; [ "$(cksum < "$BACKUP")" = "$(printf '%s\n' "$SCHREIB_FOREIGN" | cksum)" ] || rc=1
+assert "$rc" "E2E5: Backup enthaelt den Vor-Bestand"
+# Kein automatischer Restore: der manipulierte Stand (ohne Logrotate-Zeile)
+# bleibt stehen - der Nutzer entscheidet, ob er aus dem Backup zurueckholt.
+rc=0; grep -qF -- 'truncate -s 0' "$CRON_FILE" && rc=1
+assert "$rc" "E2E5: kein automatischer Restore (manipulierter Stand bleibt)"
+
+# --- E2E Nr. 6: Happy Path mit fremder Zeile -> Backup, Rechte, Pfad --------
+setup_onboarding_sandbox onbbackup "" "$SCHREIB_FOREIGN"
+BACKUP="$ONB_HOME/.cache/midea-ieco/crontab.bak"
+# Host-XDG umlenken: run_onboarding setzt XDG_CACHE_HOME auf "$ONB_HOME/.cache",
+# der Helfer darf den Host-Wert also nicht verwenden.
+export XDG_CACHE_HOME="$WORK/onbbackup_host_xdg"
+ONB_INPUT=("" "1" "Wohnzimmer" "192.168.0.5" "12345" "n" "j")
+run_onboarding
+unset XDG_CACHE_HOME
+rc=0; [ "$ONB_RC" -eq 0 ] || rc=1
+assert "$rc" "E2E6: Onboarding laeuft durch (Exit $ONB_RC)"
+rc=0; [ -f "$BACKUP" ] || rc=1
+assert "$rc" "E2E6: Backup liegt unter \$ONB_HOME/.cache/midea-ieco/crontab.bak"
+rc=0; [ "$(cksum < "$BACKUP")" = "$(printf '%s\n' "$SCHREIB_FOREIGN" | cksum)" ] || rc=1
+assert "$rc" "E2E6: Backup ist byte-gleich dem Vor-Bestand"
+rc=0; [ "$(mode_of "$BACKUP")" = "600" ] || rc=1
+assert "$rc" "E2E6: Backup traegt Modus 600"
+rc=0; [ "$(mode_of "$ONB_HOME/.cache/midea-ieco")" = "700" ] || rc=1
+assert "$rc" "E2E6: Cache-Verzeichnis traegt Modus 700"
+rc=0; [ ! -e "$WORK/onbbackup_host_xdg" ] || rc=1
+assert "$rc" "E2E6: keine Cache-Datei ausserhalb von \$ONB_HOME (Host-XDG unberuehrt)"
+rc=0; grep -qxF -- "$SCHREIB_FOREIGN" "$CRON_FILE" || rc=1
+assert "$rc" "E2E6: fremde Bestandszeile byte-identisch erhalten"
+rc=0; [ "$(grep -cF -- "$CANONICAL_CRON_MARKER" "$CRON_FILE" || true)" -eq 4 ] || rc=1
+assert "$rc" "E2E6: genau vier verwaltete Zeilen angehaengt"
+rc=0; cron_line_has 'midea_ieco_ensure.py' '*/20 * * * *' \
+        'midea_ieco_ensure.py all --only-if-on' "$CANONICAL_CRON_MARKER" || rc=1
+assert "$rc" "E2E6: iECO-Zeile korrekt geschrieben"
+rc=0; [ "$(wc -c < "$CRON_WRITES" | tr -d ' ')" -eq 1 ] || rc=1
+assert "$rc" "E2E6: genau EIN Schreibvorgang"
+rc=0; grep -qF -- "$(t cron_added "$(whoami)")" "$ONB_OUT" || rc=1
+assert "$rc" "E2E6: Erfolgsmeldung cron_added unveraendert"
+
+# --- E2E Nr. 7: Helfer fehlt -> cron_helper_missing, kein Lesen/Schreiben ----
+setup_onboarding_sandbox onbhelper "" "$SCHREIB_FOREIGN"
+rm -f "$ONB/midea_cron.py"
+ONB_CALLS="$WORK/onbhelper_calls"; : > "$ONB_CALLS"
+cat > "$ONB_STUB/crontab" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$ONB_CALLS"
+exit 1
+EOF
+chmod +x "$ONB_STUB/crontab"
+SCHREIB_SUM_BEFORE="$(cksum < "$CRON_FILE")"
+ONB_INPUT=("" "1" "Wohnzimmer" "192.168.0.5" "12345" "n" "j")
+run_onboarding
+rc=0; [ "$ONB_RC" -eq 0 ] || rc=1
+assert "$rc" "E2E7: fehlender Helfer bricht das Onboarding nicht ab (Exit $ONB_RC)"
+rc=0; grep -qF -- "$HELPER_MISSING_WARN" "$ONB_OUT" || rc=1
+assert "$rc" "E2E7: cron_helper_missing erscheint"
+rc=0; [ ! -s "$ONB_CALLS" ] || rc=1
+assert "$rc" "E2E7: kein crontab-Aufruf (weder Lese- noch Schreibaufruf)"
+rc=0; [ "$(wc -c < "$CRON_WRITES" | tr -d ' ')" -eq 0 ] || rc=1
+assert "$rc" "E2E7: 0 Schreibvorgaenge"
+rc=0; [ "$(cksum < "$CRON_FILE")" = "$SCHREIB_SUM_BEFORE" ] || rc=1
+assert "$rc" "E2E7: Crontab unveraendert"
+prop_first="$(grep -nF -- "$CANONICAL_CRON_MARKER" "$ONB_OUT" | head -1 | cut -d: -f1)"
+prop_last="$(grep -nF -- 'truncate -s 0' "$ONB_OUT" | head -1 | cut -d: -f1)"
+warn_line="$(grep -nF -- "$HELPER_MISSING_WARN" "$ONB_OUT" | head -1 | cut -d: -f1)"
+rc=0
+{ [ -n "$prop_first" ] && [ -n "$prop_last" ] && [ -n "$warn_line" ] \
+  && [ "$prop_first" -lt "$warn_line" ] && [ "$prop_last" -lt "$warn_line" ]; } || rc=1
+assert "$rc" "E2E7: die vier Cron-Zeilen wurden VOR der Warnung ausgegeben"
+rc=0
+{ grep -qF -- 'midea_ieco_ensure.py' "$ONB_OUT" \
+  && grep -qF -- '0 3 * * 0' "$ONB_OUT" \
+  && grep -qF -- '@reboot sleep 120' "$ONB_OUT" \
+  && grep -qF -- 'truncate -s 0' "$ONB_OUT"; } || rc=1
+assert "$rc" "E2E7: alle vier Cron-Zeilen sind ausgegeben"
 
 # ---------------------------------------------------------------------------
 echo "== Onboarding End-to-End: erkannte Geraete werden richtig uebernommen =="
@@ -2527,6 +2797,61 @@ rc=0; [ "$( ( unset LANG_CHOICE_ARG MIDEA_IECO_LANG; LC_ALL=en_US.UTF-8; LC_MESS
 assert "$rc" "resolve_lang: gesetztes LC_ALL gewinnt auch zugunsten von Englisch"
 
 # ---------------------------------------------------------------------------
+echo "== Cron-Schreibfehler-Mapping: cron_write_error_warn (Exit-Code -> Meldung) =="
+# ---------------------------------------------------------------------------
+# Die Exit-Codes von 'midea_cron.py append' bildet der Schreibzweig ueber diese
+# Funktion auf Katalogmeldungen ab (Plan §7.2 Nr. 9). Der Test extrahiert die
+# Funktion per extract_func und stubbt warn (oben: WARN_MSG). Erwartungswerte
+# werden aus dem Katalog gerendert - kein hartkodierter Meldungstext.
+eval "$(extract_func cron_write_error_warn "$INSTALL")"
+LANG_CHOICE=de
+
+# $1 = Exit-Code, $2 = Detail, $3 = erwarteter Katalogschluessel,
+# $4 = erwartetes Detail (leer = Schluessel ohne Platzhalter), $5 = Label
+assert_write_mapping() {
+    local code="$1" detail="$2" key="$3" want="$4" label="$5"
+    local call_rc=0 exp got mrc=0
+    WARN_MSG="__kein_warn__"
+    cron_write_error_warn "$code" "$detail"; call_rc=$?
+    if [ -n "$want" ]; then
+        exp="$(t "$key" "$want")"
+    else
+        exp="$(t "$key")"
+    fi
+    got="$WARN_MSG"
+    { [ "$call_rc" -eq 0 ] && [ "$got" = "$exp" ]; } || mrc=1
+    if [ "$mrc" -ne 0 ]; then
+        label="$label -- rc=$call_rc erwartet='$exp' erhalten='$got'"
+    fi
+    assert "$mrc" "$label"
+}
+
+assert_write_mapping 10 "lese-fehler" cron_read_failed "lese-fehler" \
+    "Mapping 10 -> cron_read_failed mit Detail"
+assert_write_mapping 11 "egal" cron_read_unstable "" \
+    "Mapping 11 -> cron_read_unstable"
+assert_write_mapping 12 "egal" cron_write_changed "" \
+    "Mapping 12 -> cron_write_changed"
+assert_write_mapping 13 "guard-grund" cron_write_guard_failed "guard-grund" \
+    "Mapping 13 -> cron_write_guard_failed mit Grund"
+assert_write_mapping 14 "errors in crontab file, can't install" cron_write_failed \
+    "errors in crontab file, can't install" \
+    "Mapping 14 -> cron_write_failed mit crontab-Stderr"
+assert_write_mapping 15 "backup: /b; restore with: crontab /b" cron_verify_failed \
+    "backup: /b; restore with: crontab /b" \
+    "Mapping 15 -> cron_verify_failed mit Backup-/Restore-Hinweis"
+assert_write_mapping 16 "egal" cron_lock_busy "" \
+    "Mapping 16 -> cron_lock_busy"
+assert_write_mapping 1 "" cron_write_failed "exit code 1" \
+    "Fallback rc=1 ohne Detail -> cron_write_failed mit 'exit code 1'"
+assert_write_mapping 2 "" cron_write_failed "exit code 2" \
+    "Fallback rc=2 ohne Detail -> cron_write_failed mit 'exit code 2'"
+assert_write_mapping 127 "" cron_write_failed "exit code 127" \
+    "Fallback rc=127 ohne Detail -> cron_write_failed mit 'exit code 127'"
+assert_write_mapping 1 "unerwarteter Traceback" cron_write_failed "unerwarteter Traceback" \
+    "Fallback rc=1 mit Detail -> cron_write_failed mit Detail"
+
+# ---------------------------------------------------------------------------
 echo "== i18n: t()-Katalog vollstaendig + Interpolation =="
 # ---------------------------------------------------------------------------
 t_src="$(extract_func t "$INSTALL")"
@@ -2560,23 +2885,38 @@ while IFS= read -r key; do
 done <<< "$defined_keys"
 assert "$rc" "t(): kein verwaister Katalog-Schluessel (jeder wird verwendet)"
 
-# Die neuen Cron-Schluessel muessen in EN und DE dieselbe Zahl von %s tragen -
-# sonst fehlt ein Argument oder printf schiebt es an die falsche Stelle. Die
-# drei Werkzeugnamen sind reine Textbausteine ohne Platzhalter. Geprueft ueber
-# die gerenderte Ausgabe, in der ein Sentinel wieder zu %s wird.
+# Die Cron-Schluessel muessen in EN und DE dieselbe Zahl von %s tragen - sonst
+# fehlt ein Argument oder printf schiebt es an die falsche Stelle. Die drei
+# Werkzeugnamen, die Status-/Hinweistexte und die neue
+# Schreibmechanik-Meldungen ohne Detail tragen 0 Platzhalter; geprueft ueber die
+# gerenderte Ausgabe, in der ein Sentinel wieder zu %s wird.
 rc=0
-for key in cron_kept_unmarked cron_tool_ieco cron_tool_refresh cron_tool_reboot; do
+for key in cron_kept_unmarked cron_tool_ieco cron_tool_refresh cron_tool_reboot \
+           cron_read_failed cron_write_changed cron_write_guard_failed \
+           cron_write_failed cron_verify_failed cron_lock_busy cron_helper_missing; do
     LANG_CHOICE=en; en_out="$(t "$key" __ARG__)"
     LANG_CHOICE=de; de_out="$(t "$key" __ARG__)"
     en_tpl="${en_out//__ARG__/%s}"; de_tpl="${de_out//__ARG__/%s}"
     en_n="$(printf '%s' "$en_tpl" | grep -o '%s' | wc -l | tr -d ' ')"
     de_n="$(printf '%s' "$de_tpl" | grep -o '%s' | wc -l | tr -d ' ')"
     want=0
-    if [ "$key" = "cron_kept_unmarked" ]; then want=1; fi
+    case "$key" in
+        cron_kept_unmarked|cron_read_failed|cron_write_guard_failed|cron_write_failed|cron_verify_failed)
+            want=1 ;;
+    esac
     { [ -n "$en_out" ] && [ -n "$de_out" ] && \
       [ "$en_n" -eq "$want" ] && [ "$de_n" -eq "$want" ]; } || rc=1
 done
-assert "$rc" "t(): neue Cron-Schluessel EN/DE platzhaltergleich (cron_kept_unmarked 1x %s, Werkzeugnamen 0)"
+assert "$rc" "t(): Cron-Schluessel EN/DE platzhaltergleich (1x %s: kept_unmarked/read_failed/write_guard_failed/write_failed/verify_failed; sonst 0)"
+
+# cron_added ist die Erfolgsmeldung des Schreibzweigs und bleibt textgleich in
+# EN und DE - der transaktionale Umbau aendert sie nicht.
+LANG_CHOICE=en; rc=0
+[ "$(t cron_added 'tester')" = "Cron jobs installed for user tester." ] || rc=1
+assert "$rc" "t(): cron_added EN textgleich"
+LANG_CHOICE=de; rc=0
+[ "$(t cron_added 'tester')" = "Cron-Jobs eingetragen fuer Benutzer tester." ] || rc=1
+assert "$rc" "t(): cron_added DE textgleich"
 
 # printf-Interpolation + korrekte Sprache (dynamischer Wert nur als Argument).
 LANG_CHOICE=de
